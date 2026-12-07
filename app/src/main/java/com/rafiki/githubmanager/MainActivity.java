@@ -24,7 +24,7 @@ public class MainActivity extends Activity {
     private static final String API = "https://api.github.com";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TokenVault vault;
-    private String token = "", selectedRepo = "";
+    private volatile String token = "", selectedRepo = "";
     private TextView status, repoLabel, loginLabel;
     private EditText clientIdInput, clientSecretInput, repoNameInput, descriptionInput, patInput;
     private Button uploadButton;
@@ -164,26 +164,35 @@ public class MainActivity extends Activity {
         new Thread(() -> { try { work.run(); } catch(Exception e) { handler.post(() -> say(prefix + ": " + e.getMessage())); } }).start();
     }
 
-    private JSONObject request(String method, String path, JSONObject body, String auth) throws Exception {
-        URL url = new URL(path.startsWith("https://") ? path : API + path);
-        HttpURLConnection c = (HttpURLConnection)url.openConnection();
-        c.setRequestMethod(method); c.setConnectTimeout(20000); c.setReadTimeout(30000);
+    private JSONObject request(String method,String path,JSONObject body,String auth) throws Exception {
+        return request(method,path,body,auth,true);
+    }
+    private JSONObject request(String method,String path,JSONObject body,String auth,boolean mayRefresh) throws Exception {
+        URL url=new URL(path.startsWith("https://")?path:API+path);
+        HttpURLConnection c=(HttpURLConnection)url.openConnection();
+        c.setRequestMethod(method);c.setConnectTimeout(30000);c.setReadTimeout(45000);
         c.setRequestProperty("User-Agent","Rafiki-GitHub-Android/1.1");
         c.setRequestProperty("Accept","application/vnd.github+json");
         c.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
-        if (auth != null && !auth.isEmpty()) c.setRequestProperty("Authorization","Bearer "+auth);
-        if (body != null) {
-            c.setDoOutput(true); c.setRequestProperty("Content-Type","application/json; charset=utf-8");
-            try(OutputStream o=c.getOutputStream()){o.write(body.toString().getBytes(StandardCharsets.UTF_8));}
-        }
-        int code=c.getResponseCode(); InputStream in=(code>=200&&code<300)?c.getInputStream():c.getErrorStream();
-        StringBuilder sb=new StringBuilder();
-        if(in!=null){BufferedReader r=new BufferedReader(new InputStreamReader(in,StandardCharsets.UTF_8));String line;while((line=r.readLine())!=null)sb.append(line);r.close();}
-        c.disconnect();
-        JSONObject result;
-        try { result = new JSONObject(sb.toString()); } catch(Exception ex) { result = new JSONObject(); }
-        if(code<200||code>=300) throw new IOException(result.optString("message","HTTP "+code)+" (HTTP "+code+")");
+        if(auth!=null&&!auth.isEmpty())c.setRequestProperty("Authorization","Bearer "+auth);
+        if(body!=null){c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json; charset=utf-8");try(OutputStream o=c.getOutputStream()){o.write(body.toString().getBytes(StandardCharsets.UTF_8));}}
+        int code=c.getResponseCode();InputStream in=(code>=200&&code<300)?c.getInputStream():c.getErrorStream();
+        StringBuilder sb=new StringBuilder();if(in!=null){BufferedReader r=new BufferedReader(new InputStreamReader(in,StandardCharsets.UTF_8));String line;while((line=r.readLine())!=null)sb.append(line);r.close();}c.disconnect();
+        JSONObject result;try{result=new JSONObject(sb.toString());}catch(Exception ex){result=new JSONObject();}
+        if(code==401&&mayRefresh&&auth!=null&&auth.equals(token)&&!vault.readRefreshToken().isEmpty()){refreshOAuthToken();return request(method,path,body,token,false);}
+        if(code<200||code>=300)throw new IOException(result.optString("message","HTTP "+code)+" (HTTP "+code+")");
         return result;
+    }
+
+    private synchronized void refreshOAuthToken() throws Exception {
+        String refresh=vault.readRefreshToken();if(refresh.isEmpty())throw new IOException("انتهت جلسة GitHub. سجّل الدخول مجدداً.");
+        Map<String,String> p=new HashMap<>();p.put("client_id",vault.readClientId());p.put("client_secret",vault.readClientSecret());
+        p.put("grant_type","refresh_token");p.put("refresh_token",refresh);
+        JSONObject result=formPost("https://github.com/login/oauth/access_token",p);
+        String access=result.optString("access_token","");if(access.isEmpty())throw new IOException(result.optString("error_description","تعذر تجديد جلسة GitHub"));
+        vault.save(access);token=access;
+        String next=result.optString("refresh_token",refresh);if(!next.isEmpty())vault.saveRefreshToken(next);
+        long seconds=result.optLong("expires_in",0);vault.saveExpiresAt(seconds>0?System.currentTimeMillis()+seconds*1000L:0L);
     }
     private JSONObject formPost(String urlText, Map<String,String> params) throws Exception {
         URL url=new URL(urlText); HttpURLConnection c=(HttpURLConnection)url.openConnection();
@@ -247,6 +256,9 @@ public class MainActivity extends Activity {
             String access=answer.optString("access_token","");
             if(access.isEmpty())throw new IOException(answer.optString("error_description",answer.optString("error","لم يرجع GitHub مفتاح الدخول")));
             vault.save(access);token=access;
+            String refresh=answer.optString("refresh_token","");
+            if(!refresh.isEmpty())vault.saveRefreshToken(refresh);else vault.clearRefreshToken();
+            long expires=answer.optLong("expires_in",0);vault.saveExpiresAt(expires>0?System.currentTimeMillis()+expires*1000L:0L);
             JSONObject me=request("GET","/user",null,access);
             handler.post(()->{loginLabel.setText("متصل: "+me.optString("login"));patInput.setText("");say("تم الاتصال وحفظ الحساب بأمان.");loadRepos();});
         },"فشل إكمال الاتصال بعد موافقة GitHub");
@@ -255,7 +267,7 @@ public class MainActivity extends Activity {
     private void connectWithPat() {
         String t=patInput.getText().toString().trim();if(t.isEmpty()){say("أدخل المفتاح.");return;}
         say("جارٍ التحقق من المفتاح...");
-        runTask(() -> {JSONObject me=request("GET","/user",null,t);vault.save(t);token=t;handler.post(()->{loginLabel.setText("متصل: "+me.optString("login"));patInput.setText("");say("تم الاتصال وحفظ المفتاح مشفراً.");loadRepos();});},"فشل الاتصال بالمفتاح");
+        runTask(() -> {JSONObject me=request("GET","/user",null,t);vault.save(t);vault.clearRefreshToken();token=t;handler.post(()->{loginLabel.setText("متصل: "+me.optString("login"));patInput.setText("");say("تم الاتصال وحفظ المفتاح مشفراً.");loadRepos();});},"فشل الاتصال بالمفتاح");
     }
     private void createRepo(boolean isPrivate) {
         String name=repoNameInput.getText().toString().trim();
