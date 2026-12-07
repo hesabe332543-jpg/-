@@ -78,7 +78,7 @@ public class MainActivity extends Activity {
         pat.setOnClickListener(v -> connectWithPat());
         Button logout = button("تسجيل الخروج ومسح الجلسة", false);
         root.addView(logout);
-        logout.setOnClickListener(v -> { token=""; vault.clear(); loginLabel.setText("تم تسجيل الخروج"); say("تم مسح الجلسة المشفرة."); });
+        logout.setOnClickListener(v -> { token=""; selectedRepo=""; vault.clear(); repoLabel.setText("لم يتم اختيار مستودع"); loginLabel.setText("تم تسجيل الخروج"); say("تم مسح الجلسة المشفرة. بقي إعداد OAuth محفوظاً."); });
 
         addSection(root, "٢) إنشاء مستودع");
         repoNameInput = edit("اسم المستودع بالإنجليزية");
@@ -238,7 +238,7 @@ public class MainActivity extends Activity {
         runTask(() -> {
             JSONObject b=new JSONObject();b.put("name",name);b.put("description",descriptionInput.getText().toString().trim());b.put("private",isPrivate);b.put("auto_init",true);
             JSONObject r=request("POST","/user/repos",b,token);
-            handler.post(()->{say("تم إنشاء المستودع: "+r.optString("full_name"));loadRepos();});
+            handler.post(()->{selectedRepo=r.optString("full_name");vault.saveSelectedRepo(selectedRepo);repoLabel.setText("المستودع المحدد: "+selectedRepo);say("تم إنشاء المستودع واختياره تلقائياً: "+selectedRepo);loadRepos();});
         },"تعذر إنشاء المستودع");
     }
     private void loadRepos() {
