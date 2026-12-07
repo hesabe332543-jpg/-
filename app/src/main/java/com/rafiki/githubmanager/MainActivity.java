@@ -32,12 +32,15 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         vault = new TokenVault(this);
         token = vault.read();
+        selectedRepo = vault.readSelectedRepo();
         buildUi();
+        clientIdInput.setText(vault.readClientId());
+        if (!selectedRepo.isEmpty()) repoLabel.setText("المستودع المحفوظ: " + selectedRepo);
         if (!token.isEmpty()) {
             loginLabel.setText("تم العثور على جلسة محفوظة مشفرة. جارٍ التحقق...");
             runTask(() -> {
                 JSONObject me = request("GET", "/user", null, token);
-                handler.post(() -> loginLabel.setText("متصل: " + me.optString("login")));
+                handler.post(() -> { loginLabel.setText("متصل: " + me.optString("login")); say("تم استعادة جلسة الدخول المحفوظة."); loadRepos(); });
             }, "فشل التحقق من الجلسة المحفوظة");
         }
     }
@@ -93,6 +96,10 @@ public class MainActivity extends Activity {
         refresh.setOnClickListener(v -> loadRepos());
         Button choose = button("اختيار مستودع للرفع", false); root.addView(choose);
         choose.setOnClickListener(v -> chooseRepo());
+        Button openRepo = button("فتح المستودع المحدد في GitHub", false); root.addView(openRepo);
+        openRepo.setOnClickListener(v -> openSelectedRepo());
+        Button copyRepo = button("نسخ رابط المستودع المحدد", false); root.addView(copyRepo);
+        copyRepo.setOnClickListener(v -> copySelectedRepo());
         uploadButton = button("اختيار ZIP أو ملفات متعددة", true); root.addView(uploadButton);
         uploadButton.setOnClickListener(v -> {
             if (token.isEmpty()) { say("سجل الدخول أولاً."); return; }
@@ -181,6 +188,7 @@ public class MainActivity extends Activity {
     private void startDeviceLogin() {
         String client=clientIdInput.getText().toString().trim();
         if(client.isEmpty()||client.contains("ضع_CLIENT")){say("أدخل OAuth Client ID بعد إنشاء OAuth App وتفعيل Device Flow.");return;}
+        vault.saveClientId(client);
         say("جارٍ طلب رمز تسجيل الدخول...");
         new Thread(() -> {
             try {
@@ -256,10 +264,24 @@ public class MainActivity extends Activity {
         for(int i=0;i<repos.length();i++){JSONObject r=repos.optJSONObject(i);labels[i]=r.optString("full_name")+(r.optBoolean("private")?" (خاص)":"");}
         new AlertDialog.Builder(this).setTitle("اختر المستودع").setItems(labels,(d,which)->{
             JSONObject r=repos.optJSONObject(which);selectedRepo=r.optString("full_name");
+            vault.saveSelectedRepo(selectedRepo);
             repoLabel.setText("المستودع المحدد: "+selectedRepo);
             try{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("Repository URL",r.optString("html_url")));}catch(Exception ignored){}
             say("تم اختيار المستودع. تم نسخ رابطه إلى الحافظة.");
         }).show();
+    }
+
+    private void copySelectedRepo() {
+        if (selectedRepo.isEmpty()) { say("اختر مستودعاً أولاً."); return; }
+        String url = "https://github.com/" + selectedRepo;
+        try { android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("Repository URL",url)); say("تم نسخ رابط المستودع: " + url); }
+        catch(Exception e) { say("تعذر نسخ الرابط."); }
+    }
+
+    private void openSelectedRepo() {
+        if (selectedRepo.isEmpty()) { say("اختر مستودعاً أولاً."); return; }
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/" + selectedRepo))); }
+        catch(Exception e) { say("تعذر فتح GitHub."); }
     }
 
     @Override protected void onActivityResult(int req,int result,Intent data) {
