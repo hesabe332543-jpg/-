@@ -1,0 +1,341 @@
+package com.rafiki.githubmanager;
+
+import android.app.*;
+import android.os.*;
+import android.content.*;
+import android.database.Cursor;
+import android.net.Uri;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.view.*;
+import android.widget.*;
+import org.json.*;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.zip.*;
+import android.util.Base64;
+
+public class MainActivity extends Activity {
+    private static final int PICK_FILES = 41;
+    private static final String API = "https://api.github.com";
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private TokenVault vault;
+    private String token = "", selectedRepo = "";
+    private TextView status, repoLabel, loginLabel;
+    private EditText clientIdInput, repoNameInput, descriptionInput, patInput;
+    private Button uploadButton;
+    private JSONArray repos = new JSONArray();
+
+    @Override public void onCreate(Bundle b) {
+        super.onCreate(b);
+        vault = new TokenVault(this);
+        token = vault.read();
+        buildUi();
+        if (!token.isEmpty()) {
+            loginLabel.setText("تم العثور على جلسة محفوظة مشفرة. جارٍ التحقق...");
+            runTask(() -> {
+                JSONObject me = request("GET", "/user", null, token);
+                handler.post(() -> loginLabel.setText("متصل: " + me.optString("login")));
+            }, "فشل التحقق من الجلسة المحفوظة");
+        }
+    }
+
+    private void buildUi() {
+        getWindow().setStatusBarColor(Color.rgb(12,18,24));
+        getWindow().setNavigationBarColor(Color.rgb(12,18,24));
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(20), dp(18), dp(28));
+        root.setBackgroundColor(Color.rgb(12,18,24));
+        scroll.addView(root);
+        setContentView(scroll);
+
+        TextView title = text("رفيقي GitHub", 25, Color.rgb(102,240,255), true);
+        root.addView(title);
+        TextView subtitle = text("تطبيق Android لإدارة المستودعات ورفع ملفات ZIP", 14, 0xffa9bdc8, false);
+        root.addView(subtitle);
+
+        addSection(root, "١) تسجيل الدخول إلى GitHub");
+        loginLabel = text(token.isEmpty() ? "غير متصل" : "جلسة محفوظة", 14, 0xffa9bdc8, false);
+        root.addView(loginLabel);
+        clientIdInput = edit("OAuth Client ID — مطلوب لمرة الإعداد");
+        root.addView(clientIdInput);
+        Button oauth = button("تسجيل الدخول بحساب GitHub", true);
+        root.addView(oauth);
+        oauth.setOnClickListener(v -> startDeviceLogin());
+
+        patInput = edit("أو أدخل Personal Access Token");
+        patInput.setInputType( android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        root.addView(patInput);
+        Button pat = button("الاتصال بالمفتاح", false);
+        root.addView(pat);
+        pat.setOnClickListener(v -> connectWithPat());
+        Button logout = button("تسجيل الخروج ومسح الجلسة", false);
+        root.addView(logout);
+        logout.setOnClickListener(v -> { token=""; vault.clear(); loginLabel.setText("تم تسجيل الخروج"); say("تم مسح الجلسة المشفرة."); });
+
+        addSection(root, "٢) إنشاء مستودع");
+        repoNameInput = edit("اسم المستودع بالإنجليزية");
+        root.addView(repoNameInput);
+        descriptionInput = edit("وصف المستودع (اختياري)");
+        root.addView(descriptionInput);
+        CheckBox priv = new CheckBox(this); priv.setText("مستودع خاص"); priv.setTextColor(0xffdcebf0); root.addView(priv);
+        Button create = button("إنشاء مستودع جديد", true); root.addView(create);
+        create.setOnClickListener(v -> createRepo(priv.isChecked()));
+
+        addSection(root, "٣) المستودعات والرفع");
+        repoLabel = text("لم يتم اختيار مستودع", 14, 0xffa9bdc8, false);
+        root.addView(repoLabel);
+        Button refresh = button("تحديث مستودعاتي", false); root.addView(refresh);
+        refresh.setOnClickListener(v -> loadRepos());
+        Button choose = button("اختيار مستودع للرفع", false); root.addView(choose);
+        choose.setOnClickListener(v -> chooseRepo());
+        uploadButton = button("اختيار ZIP أو ملفات متعددة", true); root.addView(uploadButton);
+        uploadButton.setOnClickListener(v -> {
+            if (token.isEmpty()) { say("سجل الدخول أولاً."); return; }
+            if (selectedRepo.isEmpty()) { say("اختر المستودع الهدف أولاً."); return; }
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.setType("*/*"); i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(i, PICK_FILES);
+        });
+
+        addSection(root, "الحالة");
+        status = text("جاهز. سجّل الدخول للبدء.", 14, 0xffa9bdc8, false);
+        status.setPadding(dp(12),dp(12),dp(12),dp(12));
+        status.setBackgroundColor(0xff14232d);
+        root.addView(status);
+        TextView note = text("الأمان: جلسة OAuth أو المفتاح تُحفظ مشفرة باستخدام Android Keystore. لا تشارك صلاحية حسابك أو مفتاحك. يتطلب التطبيق Android 9 أو أحدث واتصال إنترنت.", 12, 0xff829aa6, false);
+        note.setPadding(0,dp(18),0,0); root.addView(note);
+    }
+
+    private void addSection(LinearLayout root, String s) {
+        TextView t = text(s, 18, 0xff66f0ff, true);
+        t.setPadding(0, dp(22), 0, dp(8)); root.addView(t);
+    }
+    private TextView text(String s, int size, int color, boolean bold) {
+        TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(color);
+        t.setGravity(Gravity.RIGHT); t.setTextDirection(View.TEXT_DIRECTION_RTL);
+        if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        t.setPadding(0,dp(5),0,dp(5)); return t;
+    }
+    private EditText edit(String hint) {
+        EditText e = new EditText(this); e.setSingleLine(true); e.setTextSize(14);
+        e.setHint(hint); e.setHintTextColor(0xff78909c); e.setTextColor(Color.WHITE);
+        e.setPadding(dp(12),dp(8),dp(12),dp(8));
+        e.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff47717e));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(52)); p.setMargins(0,dp(7),0,dp(7)); e.setLayoutParams(p);
+        return e;
+    }
+    private Button button(String s, boolean primary) {
+        Button b = new Button(this); b.setText(s); b.setTextSize(14); b.setAllCaps(false);
+        b.setTextColor(primary?0xffc9fbff:0xffe8f5f8);
+        b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(primary?0xff16414b:0xff20313b));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,dp(52)); p.setMargins(0,dp(5),0,dp(5)); b.setLayoutParams(p);
+        return b;
+    }
+    private int dp(int n) { return (int)(n*getResources().getDisplayMetrics().density+0.5f); }
+    private void say(String s) { status.setText(s); }
+    private void runTask(Runnable work, String prefix) {
+        new Thread(() -> { try { work.run(); } catch(Exception e) { handler.post(() -> say(prefix + ": " + e.getMessage())); } }).start();
+    }
+
+    private JSONObject request(String method, String path, JSONObject body, String auth) throws Exception {
+        URL url = new URL(path.startsWith("https://") ? path : API + path);
+        HttpURLConnection c = (HttpURLConnection)url.openConnection();
+        c.setRequestMethod(method); c.setConnectTimeout(20000); c.setReadTimeout(30000);
+        c.setRequestProperty("Accept","application/vnd.github+json");
+        c.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
+        if (auth != null && !auth.isEmpty()) c.setRequestProperty("Authorization","Bearer "+auth);
+        if (body != null) {
+            c.setDoOutput(true); c.setRequestProperty("Content-Type","application/json; charset=utf-8");
+            try(OutputStream o=c.getOutputStream()){o.write(body.toString().getBytes(StandardCharsets.UTF_8));}
+        }
+        int code=c.getResponseCode(); InputStream in=(code>=200&&code<300)?c.getInputStream():c.getErrorStream();
+        StringBuilder sb=new StringBuilder();
+        if(in!=null){BufferedReader r=new BufferedReader(new InputStreamReader(in,StandardCharsets.UTF_8));String line;while((line=r.readLine())!=null)sb.append(line);r.close();}
+        c.disconnect();
+        JSONObject result;
+        try { result = new JSONObject(sb.toString()); } catch(Exception ex) { result = new JSONObject(); }
+        if(code<200||code>=300) throw new IOException(result.optString("message","HTTP "+code)+" (HTTP "+code+")");
+        return result;
+    }
+    private JSONObject formPost(String urlText, Map<String,String> params) throws Exception {
+        URL url=new URL(urlText); HttpURLConnection c=(HttpURLConnection)url.openConnection();
+        c.setRequestMethod("POST"); c.setDoOutput(true); c.setConnectTimeout(20000); c.setReadTimeout(20000);
+        c.setRequestProperty("Accept","application/json"); c.setRequestProperty("Content-Type","application/x-www-form-urlencoded");
+        StringBuilder data=new StringBuilder();
+        for(String k:params.keySet()){if(data.length()>0)data.append("&");data.append(URLEncoder.encode(k,"UTF-8")).append("=").append(URLEncoder.encode(params.get(k),"UTF-8"));}
+        try(OutputStream o=c.getOutputStream()){o.write(data.toString().getBytes(StandardCharsets.UTF_8));}
+        int code=c.getResponseCode(); InputStream in=(code>=200&&code<300)?c.getInputStream():c.getErrorStream();
+        StringBuilder sb=new StringBuilder();if(in!=null){BufferedReader r=new BufferedReader(new InputStreamReader(in,StandardCharsets.UTF_8));String l;while((l=r.readLine())!=null)sb.append(l);r.close();}
+        c.disconnect(); JSONObject j=new JSONObject(sb.toString());
+        if(code<200||code>=300)throw new IOException(j.optString("error_description","OAuth HTTP "+code));
+        return j;
+    }
+
+    private void startDeviceLogin() {
+        String client=clientIdInput.getText().toString().trim();
+        if(client.isEmpty()||client.contains("ضع_CLIENT")){say("أدخل OAuth Client ID بعد إنشاء OAuth App وتفعيل Device Flow.");return;}
+        say("جارٍ طلب رمز تسجيل الدخول...");
+        new Thread(() -> {
+            try {
+                Map<String,String> p=new HashMap<>();p.put("client_id",client);p.put("scope","repo");
+                JSONObject d=formPost("https://github.com/login/device/code",p);
+                String device=d.getString("device_code"), user=d.getString("user_code"), verify=d.optString("verification_uri","https://github.com/login/device");
+                int interval=d.optInt("interval",5);
+                handler.post(() -> showDeviceCode(user,verify));
+                while(true) {
+                    Thread.sleep(Math.max(5,interval)*1000L);
+                    Map<String,String> poll=new HashMap<>();poll.put("client_id",client);poll.put("device_code",device);
+                    poll.put("grant_type","urn:ietf:params:oauth:grant-type:device_code");
+                    JSONObject a=formPost("https://github.com/login/oauth/access_token",poll);
+                    String err=a.optString("error","");
+                    if(a.has("access_token")) {
+                        String newToken=a.getString("access_token"); vault.save(newToken); token=newToken;
+                        JSONObject me=request("GET","/user",null,token);
+                        handler.post(() -> {loginLabel.setText("متصل: "+me.optString("login"));say("تم تسجيل الدخول بنجاح وحفظ الجلسة بشكل مشفر.");loadRepos();});
+                        return;
+                    }
+                    if("authorization_pending".equals(err)) continue;
+                    if("slow_down".equals(err)){interval+=5;continue;}
+                    throw new IOException(a.optString("error_description",err));
+                }
+            } catch(Exception e) { handler.post(() -> say("تعذر تسجيل الدخول: "+e.getMessage())); }
+        }).start();
+    }
+    private void showDeviceCode(String code,String url) {
+        TextView msg=text("افتح GitHub وأدخل هذا الرمز:",18,0xffeaf8fa,true);
+        TextView val=text(code,28,0xff66f0ff,true); val.setGravity(Gravity.CENTER);
+        LinearLayout box=new LinearLayout(this);box.setPadding(dp(16),dp(12),dp(16),dp(12));box.setOrientation(1);box.addView(msg);box.addView(val);
+        new AlertDialog.Builder(this).setTitle("تأكيد تسجيل الدخول").setView(box)
+            .setPositiveButton("فتح GitHub",(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(Exception e){say(url);}})
+            .setNegativeButton("إغلاق",null).show();
+        say("بانتظار موافقتك في GitHub. اكتب الرمز الظاهر في صفحة التحقق.");
+    }
+    private void connectWithPat() {
+        String t=patInput.getText().toString().trim();if(t.isEmpty()){say("أدخل المفتاح.");return;}
+        say("جارٍ التحقق من المفتاح...");
+        runTask(() -> {JSONObject me=request("GET","/user",null,t);vault.save(t);token=t;handler.post(()->{loginLabel.setText("متصل: "+me.optString("login"));patInput.setText("");say("تم الاتصال وحفظ المفتاح مشفراً.");loadRepos();});},"فشل الاتصال بالمفتاح");
+    }
+    private void createRepo(boolean isPrivate) {
+        String name=repoNameInput.getText().toString().trim();
+        if(token.isEmpty()){say("سجل الدخول أولاً.");return;}
+        if(!name.matches("[A-Za-z0-9._-]+")){say("اسم المستودع يجب أن يكون بالإنجليزية دون مسافات.");return;}
+        say("جارٍ إنشاء المستودع...");
+        runTask(() -> {
+            JSONObject b=new JSONObject();b.put("name",name);b.put("description",descriptionInput.getText().toString().trim());b.put("private",isPrivate);b.put("auto_init",true);
+            JSONObject r=request("POST","/user/repos",b,token);
+            handler.post(()->{say("تم إنشاء المستودع: "+r.optString("full_name"));loadRepos();});
+        },"تعذر إنشاء المستودع");
+    }
+    private void loadRepos() {
+        if(token.isEmpty()){say("سجل الدخول أولاً.");return;}
+        say("جارٍ تحميل المستودعات...");
+        runTask(() -> {
+            JSONArray arr=requestArray("/user/repos?per_page=100&sort=updated",token);
+            repos=arr;handler.post(()->say("تم تحميل "+repos.length()+" مستودعاً."));
+        },"تعذر تحميل المستودعات");
+    }
+    private JSONArray requestArray(String path,String auth) throws Exception {
+        URL url=new URL(API+path);HttpURLConnection c=(HttpURLConnection)url.openConnection();
+        c.setRequestProperty("Accept","application/vnd.github+json");c.setRequestProperty("Authorization","Bearer "+auth);
+        c.setConnectTimeout(20000);c.setReadTimeout(30000);int code=c.getResponseCode();
+        InputStream in=code>=200&&code<300?c.getInputStream():c.getErrorStream();
+        StringBuilder sb=new StringBuilder();if(in!=null){BufferedReader r=new BufferedReader(new InputStreamReader(in,StandardCharsets.UTF_8));String l;while((l=r.readLine())!=null)sb.append(l);r.close();}
+        c.disconnect();if(code<200||code>=300)throw new IOException("GitHub HTTP "+code+": "+sb);
+        return new JSONArray(sb.toString());
+    }
+    private void chooseRepo() {
+        if(repos.length()==0){loadRepos();say("لا توجد قائمة بعد؛ حدّث المستودعات ثم اختر.");return;}
+        String[] labels=new String[repos.length()];
+        for(int i=0;i<repos.length();i++){JSONObject r=repos.optJSONObject(i);labels[i]=r.optString("full_name")+(r.optBoolean("private")?" (خاص)":"");}
+        new AlertDialog.Builder(this).setTitle("اختر المستودع").setItems(labels,(d,which)->{
+            JSONObject r=repos.optJSONObject(which);selectedRepo=r.optString("full_name");
+            repoLabel.setText("المستودع المحدد: "+selectedRepo);
+            try{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("Repository URL",r.optString("html_url")));}catch(Exception ignored){}
+            say("تم اختيار المستودع. تم نسخ رابطه إلى الحافظة.");
+        }).show();
+    }
+
+    @Override protected void onActivityResult(int req,int result,Intent data) {
+        super.onActivityResult(req,result,data);
+        if(req!=PICK_FILES||result!=RESULT_OK||data==null)return;
+        ArrayList<Uri> uris=new ArrayList<>();
+        if(data.getClipData()!=null){for(int i=0;i<data.getClipData().getItemCount();i++)uris.add(data.getClipData().getItemAt(i).getUri());}
+        else if(data.getData()!=null)uris.add(data.getData());
+        if(uris.isEmpty())return;
+        say("تم اختيار "+uris.size()+" ملفاً. جارٍ تجهيزها...");
+        new Thread(() -> uploadUris(uris)).start();
+    }
+
+    private static class UploadFile { String path; byte[] bytes; UploadFile(String p,byte[] b){path=p;bytes=b;} }
+    private void uploadUris(ArrayList<Uri> uris) {
+        try {
+            ArrayList<UploadFile> files=new ArrayList<>();long total=0;
+            for(Uri uri:uris) {
+                String name=displayName(uri);byte[] data=readUri(uri,25*1024*1024);
+                if(name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                    ZipInputStream zis=new ZipInputStream(new ByteArrayInputStream(data));ZipEntry ze;
+                    while((ze=zis.getNextEntry())!=null) {
+                        if(ze.isDirectory())continue;
+                        String path=safePath(ze.getName());if(path.isEmpty())continue;
+                        ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
+                        while((n=zis.read(buf))>0){out.write(buf,0,n);if(out.size()>20*1024*1024)throw new IOException("ملف داخل ZIP أكبر من 20 MB");}
+                        byte[] bytes=out.toByteArray();total+=bytes.length;files.add(new UploadFile(path,bytes));
+                        if(files.size()>300||total>70L*1024*1024)throw new IOException("تجاوزت الحزمة الحد: 300 ملف أو 70 MB بعد الفك.");
+                    }
+                    zis.close();
+                } else {
+                    total+=data.length;files.add(new UploadFile(safePath(name),data));
+                    if(files.size()>300||total>70L*1024*1024)throw new IOException("تجاوزت الحزمة الحد المسموح.");
+                }
+            }
+            if(files.isEmpty())throw new IOException("لم يتم العثور على ملفات قابلة للرفع.");
+            String[] pair=selectedRepo.split("/",2);String owner=pair[0],repo=pair[1];
+            JSONObject meta=request("GET","/repos/"+owner+"/"+repo,null,token);
+            String branch=meta.optString("default_branch","main");
+            JSONObject ref=request("GET","/repos/"+owner+"/"+repo+"/git/ref/heads/"+URLEncoder.encode(branch,"UTF-8"),null,token);
+            String parent=ref.getJSONObject("object").getString("sha");
+            JSONObject commit=request("GET","/repos/"+owner+"/"+repo+"/git/commits/"+parent,null,token);
+            String baseTree=commit.getJSONObject("tree").getString("sha");
+            JSONArray tree=new JSONArray();
+            int count=0;
+            for(UploadFile f:files) {
+                JSONObject blob=new JSONObject();blob.put("content",Base64.encodeToString(f.bytes,Base64.NO_WRAP));blob.put("encoding","base64");
+                JSONObject made=request("POST","/repos/"+owner+"/"+repo+"/git/blobs",blob,token);
+                JSONObject entry=new JSONObject();entry.put("path",f.path);entry.put("mode","100644");entry.put("type","blob");entry.put("sha",made.getString("sha"));tree.put(entry);
+                count++;final int done=count,all=files.size();handler.post(()->say("رفع الملفات إلى GitHub: "+done+" / "+all+"\n"+f.path));
+            }
+            JSONObject tb=new JSONObject();tb.put("base_tree",baseTree);tb.put("tree",tree);
+            JSONObject newTree=request("POST","/repos/"+owner+"/"+repo+"/git/trees",tb,token);
+            JSONObject cb=new JSONObject();cb.put("message","Upload project files with Rafiki Android");cb.put("tree",newTree.getString("sha"));cb.put("parents",new JSONArray().put(parent));
+            JSONObject newCommit=request("POST","/repos/"+owner+"/"+repo+"/git/commits",cb,token);
+            JSONObject patch=new JSONObject();patch.put("sha",newCommit.getString("sha"));patch.put("force",false);
+            request("PATCH","/repos/"+owner+"/"+repo+"/git/refs/heads/"+URLEncoder.encode(branch,"UTF-8"),patch,token);
+            handler.post(()->say("اكتمل الرفع بنجاح! تم رفع "+files.size()+" ملفاً بعد فك ZIP.\nhttps://github.com/"+selectedRepo));
+        } catch(Exception e) { handler.post(()->say("فشل الرفع: "+e.getMessage())); }
+    }
+    private byte[] readUri(Uri uri,int max) throws Exception {
+        try(InputStream in=getContentResolver().openInputStream(uri);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            if(in==null)throw new IOException("تعذر فتح الملف");
+            byte[] b=new byte[8192];int n;while((n=in.read(b))>0){out.write(b,0,n);if(out.size()>max)throw new IOException("الملف أكبر من 25 MB؛ قسّم ملفات ZIP.");}
+            return out.toByteArray();
+        }
+    }
+    private String displayName(Uri uri) {
+        String result="upload.bin";
+        try(Cursor c=getContentResolver().query(uri,null,null,null,null)){
+            if(c!=null&&c.moveToFirst()){int i=c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);if(i>=0)result=c.getString(i);}
+        }catch(Exception ignored){}
+        return result;
+    }
+    private String safePath(String raw) {
+        String p=raw.replace('\\','/');while(p.startsWith("/"))p=p.substring(1);
+        ArrayList<String> parts=new ArrayList<>();for(String s:p.split("/")){if(s.isEmpty()||s.equals("."))continue;if(s.equals(".."))return "";parts.add(s);}
+        return android.text.TextUtils.join("/",parts);
+    }
+}
