@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">رفيقي GitHub</string>
+    <string name="oauth_client_id">ضع_CLIENT_ID_هنا</string>
+</resources>
