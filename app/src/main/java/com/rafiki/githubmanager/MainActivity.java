@@ -329,14 +329,16 @@ public class MainActivity extends Activity {
     private static class UploadFile { String path; byte[] bytes; UploadFile(String p,byte[] b){path=p;bytes=b;} }
     private void uploadUris(ArrayList<Uri> uris) {
         try {
-            ArrayList<UploadFile> files=new ArrayList<>();long total=0;
+            ArrayList<UploadFile> files=new ArrayList<>();long total=0;HashSet<String> usedPaths=new HashSet<>();
             for(Uri uri:uris) {
                 String name=displayName(uri);byte[] data=readUri(uri,25*1024*1024);
                 if(name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
                     ZipInputStream zis=new ZipInputStream(new ByteArrayInputStream(data));ZipEntry ze;
                     while((ze=zis.getNextEntry())!=null) {
                         if(ze.isDirectory())continue;
-                        String path=safePath(ze.getName());if(path.isEmpty())continue;
+                        String entryPath=safePath(ze.getName());if(entryPath.isEmpty())continue;
+                        String folder=name.replaceAll("(?i)[.]zip$","").replaceAll("[^A-Za-z0-9._-]","_");
+                        String path=uniquePath(folder+"/"+entryPath,usedPaths);
                         ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
                         while((n=zis.read(buf))>0){out.write(buf,0,n);if(out.size()>20*1024*1024)throw new IOException("ملف داخل ZIP أكبر من 20 MB");}
                         byte[] bytes=out.toByteArray();total+=bytes.length;files.add(new UploadFile(path,bytes));
@@ -344,12 +346,13 @@ public class MainActivity extends Activity {
                     }
                     zis.close();
                 } else {
-                    total+=data.length;files.add(new UploadFile(safePath(name),data));
+                    total+=data.length;String direct=safePath(name);if(!direct.isEmpty())files.add(new UploadFile(uniquePath(direct,usedPaths),data));
                     if(files.size()>300||total>70L*1024*1024)throw new IOException("تجاوزت الحزمة الحد المسموح.");
                 }
             }
             if(files.isEmpty())throw new IOException("لم يتم العثور على ملفات قابلة للرفع.");
-            String[] pair=selectedRepo.split("/",2);String owner=pair[0],repo=pair[1];
+            final String targetRepo=selectedRepo;
+            String[] pair=targetRepo.split("/",2);if(pair.length!=2)throw new IOException("اختر مستودعاً صحيحاً أولاً.");String owner=pair[0],repo=pair[1];
             JSONObject meta=request("GET","/repos/"+owner+"/"+repo,null,token);
             String branch=meta.optString("default_branch","main");
             JSONObject ref=request("GET","/repos/"+owner+"/"+repo+"/git/ref/heads/"+URLEncoder.encode(branch,"UTF-8"),null,token);
@@ -370,7 +373,7 @@ public class MainActivity extends Activity {
             JSONObject newCommit=request("POST","/repos/"+owner+"/"+repo+"/git/commits",cb,token);
             JSONObject patch=new JSONObject();patch.put("sha",newCommit.getString("sha"));patch.put("force",false);
             request("PATCH","/repos/"+owner+"/"+repo+"/git/refs/heads/"+URLEncoder.encode(branch,"UTF-8"),patch,token);
-            handler.post(()->say("اكتمل الرفع بنجاح! تم رفع "+files.size()+" ملفاً بعد فك ZIP.\nhttps://github.com/"+selectedRepo));
+            handler.post(()->say("اكتمل الرفع بنجاح! تم رفع "+files.size()+" ملفاً بعد فك ZIP.\nhttps://github.com/"+targetRepo));
         } catch(Exception e) { handler.post(()->say("فشل الرفع: "+e.getMessage())); }
     }
     private byte[] readUri(Uri uri,int max) throws Exception {
@@ -386,6 +389,14 @@ public class MainActivity extends Activity {
             if(c!=null&&c.moveToFirst()){int i=c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);if(i>=0)result=c.getString(i);}
         }catch(Exception ignored){}
         return result;
+    }
+    private String uniquePath(String path,HashSet<String> used) {
+        if(used.add(path))return path;
+        int slash=path.lastIndexOf("/"),dot=path.lastIndexOf(".");
+        String base=dot>slash?path.substring(0,dot):path,ext=dot>slash?path.substring(dot):"";
+        int n=2;String candidate;
+        do{candidate=base+" ("+(n++)+")"+ext;}while(!used.add(candidate));
+        return candidate;
     }
     private String safePath(String raw) {
         String p=raw.replace('\\','/');while(p.startsWith("/"))p=p.substring(1);
