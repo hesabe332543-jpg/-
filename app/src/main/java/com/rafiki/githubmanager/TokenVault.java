@@ -60,6 +60,21 @@ public final class TokenVault {
     public void saveClientId(String value) { prefs().edit().putString("oauth_client_id", value).apply(); }
     public String readClientId() { return prefs().getString("oauth_client_id", ""); }
 
+    public void saveClientSecret(String value) throws Exception {
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, key());
+        byte[] encrypted=c.doFinal(value.getBytes(StandardCharsets.UTF_8)); byte[] iv=c.getIV();
+        byte[] all=new byte[iv.length+encrypted.length];System.arraycopy(iv,0,all,0,iv.length);System.arraycopy(encrypted,0,all,iv.length,encrypted.length);
+        prefs().edit().putString("oauth_client_secret",Base64.encodeToString(all,Base64.NO_WRAP)).apply();
+    }
+    public String readClientSecret() {
+        try {
+            String value=prefs().getString("oauth_client_secret",null);if(value==null)return "";
+            byte[] all=Base64.decode(value,Base64.NO_WRAP);byte[] iv=new byte[12];System.arraycopy(all,0,iv,0,12);
+            byte[] data=new byte[all.length-12];System.arraycopy(all,12,data,0,data.length);
+            Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,iv));
+            return new String(c.doFinal(data),StandardCharsets.UTF_8);
+        } catch(Exception e){return "";}
+    }
     public void saveSelectedRepo(String value) { prefs().edit().putString("selected_repo", value).apply(); }
     public String readSelectedRepo() { return prefs().getString("selected_repo", ""); }
 
