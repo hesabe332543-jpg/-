@@ -40,6 +40,7 @@ public class MainActivity extends Activity {
         buildUi();
         clientIdInput.setText(vault.readClientId());
         if (!selectedRepo.isEmpty()) repoLabel.setText("المستودع المحفوظ: " + selectedRepo);
+        handleOAuthCallback(getIntent());
         if (!token.isEmpty()) {
             loginLabel.setText("تم العثور على جلسة محفوظة مشفرة. جارٍ التحقق...");
             runTask(() -> {
@@ -240,11 +241,6 @@ public class MainActivity extends Activity {
         },"فشل إكمال الاتصال بعد موافقة GitHub");
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        if(getIntent()!=null&&getIntent().getData()!=null)handleOAuthCallback(getIntent());
-    }
-
     private void connectWithPat() {
         String t=patInput.getText().toString().trim();if(t.isEmpty()){say("أدخل المفتاح.");return;}
         say("جارٍ التحقق من المفتاح...");
@@ -277,6 +273,21 @@ public class MainActivity extends Activity {
         StringBuilder sb=new StringBuilder();if(in!=null){BufferedReader r=new BufferedReader(new InputStreamReader(in,StandardCharsets.UTF_8));String l;while((l=r.readLine())!=null)sb.append(l);r.close();}
         c.disconnect();if(code<200||code>=300)throw new IOException("GitHub HTTP "+code+": "+sb);
         return new JSONArray(sb.toString());
+    }
+    private void renderRepos() {
+        if(repoList==null)return;
+        repoList.removeAllViews();
+        for(int i=0;i<repos.length();i++){
+            JSONObject r=repos.optJSONObject(i);if(r==null)continue;
+            final String full=r.optString("full_name");
+            LinearLayout item=new LinearLayout(this);item.setOrientation(LinearLayout.VERTICAL);
+            item.setPadding(dp(12),dp(8),dp(12),dp(8));item.setBackgroundColor(0xff172832);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(4),0,dp(4));item.setLayoutParams(lp);
+            item.addView(text(full,15,0xff66f0ff,true));
+            item.addView(text((r.optBoolean("private")?"مستودع خاص":"مستودع عام")+" • "+r.optString("default_branch","main"),12,0xffa9bdc8,false));
+            item.setOnClickListener(v->{selectedRepo=full;vault.saveSelectedRepo(full);repoLabel.setText("المستودع المحدد: "+full);say("تم اختيار "+full);});
+            repoList.addView(item);
+        }
     }
     private void chooseRepo() {
         if(repos.length()==0){loadRepos();say("لا توجد قائمة بعد؛ حدّث المستودعات ثم اختر.");return;}
