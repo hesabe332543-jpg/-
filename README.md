@@ -3,10 +3,12 @@
 موقع عربي لإدارة مستودعات GitHub ورفع ملفات المشاريع من الهاتف.
 
 ## التشغيل
-افتح الموقع من GitHub Pages:
-https://hesabe332543-jpg.github.io/-/
+1. افتح إعدادات المستودع: Settings ثم Pages.
+2. في Build and deployment اختر GitHub Actions كمصدر (Source).
+3. افتح Actions وتأكد أن مهمة Deploy Rafiki GitHub Manager to Pages اكتملت بنجاح.
+4. افتح الموقع: https://hesabe332543-jpg.github.io/-/
 
-أو افتح ملف `index.html` محلياً في المتصفح (يلزم اتصال بالإنترنت لتحميل مكتبة فك ZIP).
+يمكن أيضاً فتح ملف `index.html` محلياً في المتصفح (يلزم اتصال بالإنترنت لتحميل مكتبة فك ZIP).
 
 ## المزايا
 - الاتصال بحساب GitHub بمفتاح وصول شخصي.
