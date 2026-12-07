@@ -139,7 +139,8 @@ public class MainActivity extends Activity {
     }
     private int dp(int n) { return (int)(n*getResources().getDisplayMetrics().density+0.5f); }
     private void say(String s) { status.setText(s); }
-    private void runTask(Runnable work, String prefix) {
+    private interface BackgroundTask { void run() throws Exception; }
+    private void runTask(BackgroundTask work, String prefix) {
         new Thread(() -> { try { work.run(); } catch(Exception e) { handler.post(() -> say(prefix + ": " + e.getMessage())); } }).start();
     }
 
