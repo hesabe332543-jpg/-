@@ -57,6 +57,12 @@ public final class TokenVault {
         } catch (Exception e) { return ""; }
     }
 
-    public void clear() { prefs().edit().remove("token").apply(); }
+    public void saveClientId(String value) { prefs().edit().putString("oauth_client_id", value).apply(); }
+    public String readClientId() { return prefs().getString("oauth_client_id", ""); }
+
+    public void saveSelectedRepo(String value) { prefs().edit().putString("selected_repo", value).apply(); }
+    public String readSelectedRepo() { return prefs().getString("selected_repo", ""); }
+
+    public void clear() { prefs().edit().remove("token").remove("selected_repo").apply(); }
     private SharedPreferences prefs() { return context.getSharedPreferences(PREF, Context.MODE_PRIVATE); }
 }
