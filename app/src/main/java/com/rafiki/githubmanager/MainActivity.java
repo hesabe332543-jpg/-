@@ -56,20 +56,23 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         root.setPadding(dp(18), dp(20), dp(18), dp(28));
         root.setBackgroundColor(Color.rgb(12,18,24));
         scroll.addView(root);
         setContentView(scroll);
 
         TextView title = text("رفيقي GitHub", 25, Color.rgb(102,240,255), true);
+        title.setGravity(Gravity.CENTER);
         root.addView(title);
         TextView subtitle = text("تطبيق Android لإدارة المستودعات ورفع ملفات ZIP", 14, 0xffa9bdc8, false);
+        subtitle.setGravity(Gravity.CENTER);
         root.addView(subtitle);
 
         addSection(root, "١) تسجيل الدخول إلى GitHub");
         loginLabel = text(token.isEmpty() ? "غير متصل" : "جلسة محفوظة", 14, 0xffa9bdc8, false);
         root.addView(loginLabel);
-        clientIdInput = edit("OAuth Client ID — مطلوب لمرة الإعداد");
+        clientIdInput = edit("معرّف تطبيق GitHub (إعداد لمرة واحدة)");
         root.addView(clientIdInput);
         Button oauth = button("تسجيل الدخول بحساب GitHub", true);
         root.addView(oauth);
@@ -161,6 +164,7 @@ public class MainActivity extends Activity {
         URL url = new URL(path.startsWith("https://") ? path : API + path);
         HttpURLConnection c = (HttpURLConnection)url.openConnection();
         c.setRequestMethod(method); c.setConnectTimeout(20000); c.setReadTimeout(30000);
+        c.setRequestProperty("User-Agent","Rafiki-GitHub-Android/1.1");
         c.setRequestProperty("Accept","application/vnd.github+json");
         c.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
         if (auth != null && !auth.isEmpty()) c.setRequestProperty("Authorization","Bearer "+auth);
@@ -180,7 +184,8 @@ public class MainActivity extends Activity {
     private JSONObject formPost(String urlText, Map<String,String> params) throws Exception {
         URL url=new URL(urlText); HttpURLConnection c=(HttpURLConnection)url.openConnection();
         c.setRequestMethod("POST"); c.setDoOutput(true); c.setConnectTimeout(20000); c.setReadTimeout(20000);
-        c.setRequestProperty("Accept","application/json"); c.setRequestProperty("Content-Type","application/x-www-form-urlencoded");
+        c.setRequestProperty("User-Agent","Rafiki-GitHub-Android/1.1");
+        c.setRequestProperty("Accept","application/json"); c.setRequestProperty("Content-Type","application/x-www-form-urlencoded; charset=utf-8");
         StringBuilder data=new StringBuilder();
         for(String k:params.keySet()){if(data.length()>0)data.append("&");data.append(URLEncoder.encode(k,"UTF-8")).append("=").append(URLEncoder.encode(params.get(k),"UTF-8"));}
         try(OutputStream o=c.getOutputStream()){o.write(data.toString().getBytes(StandardCharsets.UTF_8));}
@@ -261,13 +266,18 @@ public class MainActivity extends Activity {
         if(token.isEmpty()){say("سجل الدخول أولاً.");return;}
         say("جارٍ تحميل المستودعات...");
         runTask(() -> {
-            JSONArray arr=requestArray("/user/repos?per_page=100&sort=updated",token);
+            JSONArray arr=new JSONArray();
+            for(int page=1;page<=10;page++){
+                JSONArray part=requestArray("/user/repos?per_page=100&sort=updated&page="+page,token);
+                for(int i=0;i<part.length();i++)arr.put(part.get(i));
+                if(part.length()<100)break;
+            }
             repos=arr;handler.post(()->{renderRepos();say("تم تحميل "+repos.length()+" مستودعاً من حسابك.");});
         },"تعذر تحميل المستودعات");
     }
     private JSONArray requestArray(String path,String auth) throws Exception {
         URL url=new URL(API+path);HttpURLConnection c=(HttpURLConnection)url.openConnection();
-        c.setRequestProperty("Accept","application/vnd.github+json");c.setRequestProperty("Authorization","Bearer "+auth);
+        c.setRequestProperty("User-Agent","Rafiki-GitHub-Android/1.1");c.setRequestProperty("Accept","application/vnd.github+json");c.setRequestProperty("Authorization","Bearer "+auth);
         c.setConnectTimeout(20000);c.setReadTimeout(30000);int code=c.getResponseCode();
         InputStream in=code>=200&&code<300?c.getInputStream():c.getErrorStream();
         StringBuilder sb=new StringBuilder();if(in!=null){BufferedReader r=new BufferedReader(new InputStreamReader(in,StandardCharsets.UTF_8));String l;while((l=r.readLine())!=null)sb.append(l);r.close();}
@@ -338,6 +348,7 @@ public class MainActivity extends Activity {
                         if(ze.isDirectory())continue;
                         String entryPath=safePath(ze.getName());if(entryPath.isEmpty())continue;
                         String folder=name.replaceAll("(?i)[.]zip$","").replaceAll("[^A-Za-z0-9._-]","_");
+                        if(folder.isEmpty())folder="archive";
                         String path=uniquePath(folder+"/"+entryPath,usedPaths);
                         ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
                         while((n=zis.read(buf))>0){out.write(buf,0,n);if(out.size()>20*1024*1024)throw new IOException("ملف داخل ZIP أكبر من 20 MB");}
