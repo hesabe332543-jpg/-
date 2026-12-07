@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private TokenVault vault;
     private String token = "", selectedRepo = "";
     private TextView status, repoLabel, loginLabel;
-    private EditText clientIdInput, repoNameInput, descriptionInput, patInput;
+    private EditText clientIdInput, clientSecretInput, repoNameInput, descriptionInput, patInput;
     private Button uploadButton;
     private JSONArray repos = new JSONArray();
     private LinearLayout repoList;
@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
         selectedRepo = vault.readSelectedRepo();
         buildUi();
         clientIdInput.setText(vault.readClientId());
+        clientSecretInput.setText(vault.readClientSecret());
         if (!selectedRepo.isEmpty()) repoLabel.setText("المستودع المحفوظ: " + selectedRepo);
         handleOAuthCallback(getIntent());
         if (!token.isEmpty()) {
@@ -74,6 +75,9 @@ public class MainActivity extends Activity {
         root.addView(loginLabel);
         clientIdInput = edit("معرّف تطبيق GitHub (إعداد لمرة واحدة)");
         root.addView(clientIdInput);
+        clientSecretInput = edit("Client Secret — إعداد لمرة واحدة");
+        clientSecretInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        root.addView(clientSecretInput);
         Button oauth = button("تسجيل الدخول بحساب GitHub", true);
         root.addView(oauth);
         oauth.setOnClickListener(v -> startBrowserLogin());
@@ -86,7 +90,7 @@ public class MainActivity extends Activity {
         pat.setOnClickListener(v -> connectWithPat());
         Button logout = button("تسجيل الخروج ومسح الجلسة", false);
         root.addView(logout);
-        logout.setOnClickListener(v -> { token=""; selectedRepo=""; vault.clear(); repoLabel.setText("لم يتم اختيار مستودع"); loginLabel.setText("تم تسجيل الخروج"); say("تم مسح الجلسة المشفرة. بقي إعداد OAuth محفوظاً."); });
+        logout.setOnClickListener(v -> { token=""; selectedRepo=""; vault.clear(); repoLabel.setText("لم يتم اختيار مستودع"); loginLabel.setText("تم تسجيل الخروج"); say("تم مسح جلسة الحساب. بقي إعداد OAuth محفوظاً."); });
 
         addSection(root, "٢) إنشاء مستودع");
         repoNameInput = edit("اسم المستودع بالإنجليزية");
@@ -198,8 +202,10 @@ public class MainActivity extends Activity {
 
     private void startBrowserLogin() {
         String client=clientIdInput.getText().toString().trim();
-        if(client.isEmpty()){say("أدخل Client ID مرة واحدة من إعداد OAuth App في GitHub.");return;}
+        String clientSecret=clientSecretInput.getText().toString().trim();
+        if(client.isEmpty()||clientSecret.isEmpty()){say("أدخل Client ID وClient Secret مرة واحدة من إعداد تطبيق GitHub.");return;}
         vault.saveClientId(client);
+        try{vault.saveClientSecret(clientSecret);}catch(Exception e){say("تعذر حفظ إعداد OAuth المشفر: "+e.getMessage());return;}
         try {
             byte[] random=new byte[32]; new SecureRandom().nextBytes(random);
             String verifier=Base64.encodeToString(random,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);
@@ -232,11 +238,11 @@ public class MainActivity extends Activity {
         pending.edit().clear().apply();
         String client=clientIdInput.getText().toString().trim();
         if(client.isEmpty())client=vault.readClientId();
-        final String clientId=client, codeVerifier=verifier;
+        final String clientId=client, clientSecret=vault.readClientSecret(), codeVerifier=verifier;
         say("تمت الموافقة. جارٍ إكمال الاتصال بحسابك...");
         runTask(()->{
             Map<String,String> p=new HashMap<>();p.put("client_id",clientId);p.put("code",code);
-            p.put("redirect_uri",REDIRECT_URI);p.put("code_verifier",codeVerifier);
+            p.put("redirect_uri",REDIRECT_URI);p.put("code_verifier",codeVerifier);p.put("client_secret",clientSecret);
             JSONObject answer=formPost("https://github.com/login/oauth/access_token",p);
             String access=answer.optString("access_token","");
             if(access.isEmpty())throw new IOException(answer.optString("error_description",answer.optString("error","لم يرجع GitHub مفتاح الدخول")));
