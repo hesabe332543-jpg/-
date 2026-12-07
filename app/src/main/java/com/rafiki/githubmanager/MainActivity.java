@@ -15,6 +15,8 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.zip.*;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import android.util.Base64;
 
 public class MainActivity extends Activity {
@@ -27,6 +29,8 @@ public class MainActivity extends Activity {
     private EditText clientIdInput, repoNameInput, descriptionInput, patInput;
     private Button uploadButton;
     private JSONArray repos = new JSONArray();
+    private LinearLayout repoList;
+    private static final String REDIRECT_URI = "rafikigithub://oauth";
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -68,7 +72,7 @@ public class MainActivity extends Activity {
         root.addView(clientIdInput);
         Button oauth = button("تسجيل الدخول بحساب GitHub", true);
         root.addView(oauth);
-        oauth.setOnClickListener(v -> startDeviceLogin());
+        oauth.setOnClickListener(v -> startBrowserLogin());
 
         patInput = edit("أو أدخل Personal Access Token");
         patInput.setInputType( android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -94,7 +98,8 @@ public class MainActivity extends Activity {
         root.addView(repoLabel);
         Button refresh = button("تحديث مستودعاتي", false); root.addView(refresh);
         refresh.setOnClickListener(v -> loadRepos());
-        Button choose = button("اختيار مستودع للرفع", false); root.addView(choose);
+        repoList = new LinearLayout(this); repoList.setOrientation(LinearLayout.VERTICAL); root.addView(repoList);
+        Button choose = button("اختيار مستودع من القائمة", false); root.addView(choose);
         choose.setOnClickListener(v -> chooseRepo());
         Button openRepo = button("فتح المستودع المحدد في GitHub", false); root.addView(openRepo);
         openRepo.setOnClickListener(v -> openSelectedRepo());
@@ -185,46 +190,61 @@ public class MainActivity extends Activity {
         return j;
     }
 
-    private void startDeviceLogin() {
+    private void startBrowserLogin() {
         String client=clientIdInput.getText().toString().trim();
-        if(client.isEmpty()||client.contains("ضع_CLIENT")){say("أدخل OAuth Client ID بعد إنشاء OAuth App وتفعيل Device Flow.");return;}
+        if(client.isEmpty()){say("أدخل Client ID مرة واحدة من إعداد OAuth App في GitHub.");return;}
         vault.saveClientId(client);
-        say("جارٍ طلب رمز تسجيل الدخول...");
-        new Thread(() -> {
-            try {
-                Map<String,String> p=new HashMap<>();p.put("client_id",client);p.put("scope","repo");
-                JSONObject d=formPost("https://github.com/login/device/code",p);
-                String device=d.getString("device_code"), user=d.getString("user_code"), verify=d.optString("verification_uri","https://github.com/login/device");
-                int interval=d.optInt("interval",5);
-                handler.post(() -> showDeviceCode(user,verify));
-                while(true) {
-                    Thread.sleep(Math.max(5,interval)*1000L);
-                    Map<String,String> poll=new HashMap<>();poll.put("client_id",client);poll.put("device_code",device);
-                    poll.put("grant_type","urn:ietf:params:oauth:grant-type:device_code");
-                    JSONObject a=formPost("https://github.com/login/oauth/access_token",poll);
-                    String err=a.optString("error","");
-                    if(a.has("access_token")) {
-                        String newToken=a.getString("access_token"); vault.save(newToken); token=newToken;
-                        JSONObject me=request("GET","/user",null,token);
-                        handler.post(() -> {loginLabel.setText("متصل: "+me.optString("login"));say("تم تسجيل الدخول بنجاح وحفظ الجلسة بشكل مشفر.");loadRepos();});
-                        return;
-                    }
-                    if("authorization_pending".equals(err)) continue;
-                    if("slow_down".equals(err)){interval+=5;continue;}
-                    throw new IOException(a.optString("error_description",err));
-                }
-            } catch(Exception e) { handler.post(() -> say("تعذر تسجيل الدخول: "+e.getMessage())); }
-        }).start();
+        try {
+            byte[] random=new byte[32]; new SecureRandom().nextBytes(random);
+            String verifier=Base64.encodeToString(random,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);
+            String challenge=Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)),Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);
+            byte[] stateBytes=new byte[24];new SecureRandom().nextBytes(stateBytes);
+            String state=Base64.encodeToString(stateBytes,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);
+            getSharedPreferences("oauth_pending",MODE_PRIVATE).edit().putString("verifier",verifier).putString("state",state).apply();
+            Uri auth=Uri.parse("https://github.com/login/oauth/authorize").buildUpon()
+                .appendQueryParameter("client_id",client).appendQueryParameter("redirect_uri",REDIRECT_URI)
+                .appendQueryParameter("scope","repo").appendQueryParameter("state",state)
+                .appendQueryParameter("code_challenge",challenge).appendQueryParameter("code_challenge_method","S256").build();
+            say("سيتم فتح GitHub الرسمي. وافق على صلاحيات التطبيق للمتابعة.");
+            startActivity(new Intent(Intent.ACTION_VIEW,auth));
+        } catch(Exception e){say("تعذر بدء تسجيل الدخول: "+e.getMessage());}
     }
-    private void showDeviceCode(String code,String url) {
-        TextView msg=text("افتح GitHub وأدخل هذا الرمز:",18,0xffeaf8fa,true);
-        TextView val=text(code,28,0xff66f0ff,true); val.setGravity(Gravity.CENTER);
-        LinearLayout box=new LinearLayout(this);box.setPadding(dp(16),dp(12),dp(16),dp(12));box.setOrientation(1);box.addView(msg);box.addView(val);
-        new AlertDialog.Builder(this).setTitle("تأكيد تسجيل الدخول").setView(box)
-            .setPositiveButton("فتح GitHub",(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(Exception e){say(url);}})
-            .setNegativeButton("إغلاق",null).show();
-        say("بانتظار موافقتك في GitHub. اكتب الرمز الظاهر في صفحة التحقق.");
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent); setIntent(intent); handleOAuthCallback(intent);
     }
+
+    private void handleOAuthCallback(Intent intent) {
+        Uri uri=intent==null?null:intent.getData();
+        if(uri==null||!"rafikigithub".equals(uri.getScheme())||!"oauth".equals(uri.getHost()))return;
+        String err=uri.getQueryParameter("error");
+        if(err!=null){say("لم تتم الموافقة: "+err);return;}
+        String code=uri.getQueryParameter("code"), state=uri.getQueryParameter("state");
+        android.content.SharedPreferences pending=getSharedPreferences("oauth_pending",MODE_PRIVATE);
+        String expected=pending.getString("state",""), verifier=pending.getString("verifier","");
+        if(code==null||state==null||!state.equals(expected)||verifier.isEmpty()){say("تعذر التحقق من رجوع GitHub. أعد المحاولة.");return;}
+        pending.edit().clear().apply();
+        String client=clientIdInput.getText().toString().trim();
+        if(client.isEmpty())client=vault.readClientId();
+        final String clientId=client, codeVerifier=verifier;
+        say("تمت الموافقة. جارٍ إكمال الاتصال بحسابك...");
+        runTask(()->{
+            Map<String,String> p=new HashMap<>();p.put("client_id",clientId);p.put("code",code);
+            p.put("redirect_uri",REDIRECT_URI);p.put("code_verifier",codeVerifier);
+            JSONObject answer=formPost("https://github.com/login/oauth/access_token",p);
+            String access=answer.optString("access_token","");
+            if(access.isEmpty())throw new IOException(answer.optString("error_description",answer.optString("error","لم يرجع GitHub مفتاح الدخول")));
+            vault.save(access);token=access;
+            JSONObject me=request("GET","/user",null,access);
+            handler.post(()->{loginLabel.setText("متصل: "+me.optString("login"));patInput.setText("");say("تم الاتصال وحفظ الحساب بأمان.");loadRepos();});
+        },"فشل إكمال الاتصال بعد موافقة GitHub");
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if(getIntent()!=null&&getIntent().getData()!=null)handleOAuthCallback(getIntent());
+    }
+
     private void connectWithPat() {
         String t=patInput.getText().toString().trim();if(t.isEmpty()){say("أدخل المفتاح.");return;}
         say("جارٍ التحقق من المفتاح...");
@@ -246,7 +266,7 @@ public class MainActivity extends Activity {
         say("جارٍ تحميل المستودعات...");
         runTask(() -> {
             JSONArray arr=requestArray("/user/repos?per_page=100&sort=updated",token);
-            repos=arr;handler.post(()->say("تم تحميل "+repos.length()+" مستودعاً."));
+            repos=arr;handler.post(()->{renderRepos();say("تم تحميل "+repos.length()+" مستودعاً من حسابك.");});
         },"تعذر تحميل المستودعات");
     }
     private JSONArray requestArray(String path,String auth) throws Exception {
