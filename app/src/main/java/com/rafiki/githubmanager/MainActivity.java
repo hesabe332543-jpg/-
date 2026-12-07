@@ -286,7 +286,7 @@ public class MainActivity extends Activity {
         runTask(() -> {
             JSONArray arr=new JSONArray();
             for(int page=1;page<=10;page++){
-                JSONArray part=requestArray("/user/repos?per_page=100&sort=updated&page="+page,token);
+                JSONArray part=requestArray("/user/repos?visibility=all&affiliation=owner,collaborator,organization_member&per_page=100&sort=updated&page="+page,token);
                 for(int i=0;i<part.length();i++)arr.put(part.get(i));
                 if(part.length()<100)break;
             }
@@ -351,11 +351,12 @@ public class MainActivity extends Activity {
         else if(data.getData()!=null)uris.add(data.getData());
         if(uris.isEmpty())return;
         say("تم اختيار "+uris.size()+" ملفاً. جارٍ تجهيزها...");
-        new Thread(() -> uploadUris(uris)).start();
+        final String destination=selectedRepo;
+        new Thread(() -> uploadUris(uris,destination)).start();
     }
 
     private static class UploadFile { String path; byte[] bytes; UploadFile(String p,byte[] b){path=p;bytes=b;} }
-    private void uploadUris(ArrayList<Uri> uris) {
+    private void uploadUris(ArrayList<Uri> uris,String destinationRepo) {
         try {
             ArrayList<UploadFile> files=new ArrayList<>();long total=0;HashSet<String> usedPaths=new HashSet<>();
             for(Uri uri:uris) {
@@ -380,7 +381,7 @@ public class MainActivity extends Activity {
                 }
             }
             if(files.isEmpty())throw new IOException("لم يتم العثور على ملفات قابلة للرفع.");
-            final String targetRepo=selectedRepo;
+            final String targetRepo=destinationRepo;
             String[] pair=targetRepo.split("/",2);if(pair.length!=2)throw new IOException("اختر مستودعاً صحيحاً أولاً.");String owner=pair[0],repo=pair[1];
             JSONObject meta=request("GET","/repos/"+owner+"/"+repo,null,token);
             String branch=meta.optString("default_branch","main");
