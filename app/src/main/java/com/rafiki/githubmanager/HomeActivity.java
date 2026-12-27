@@ -215,7 +215,13 @@ public class HomeActivity extends Activity {
     private void updateLocalCards() {
         if (accountView == null) return;
         accountView.setText(token.isEmpty() ? "غير متصل — افتح إدارة المشاريع لتسجيل الدخول" : "تم العثور على جلسة GitHub محفوظة");
-        repoView.setText(selectedRepo.isEmpty() ? "لم يتم اختيار مشروع بعد" : "المشروع المحدد: " + selectedRepo);
+        if (selectedRepo.isEmpty()) {
+            repoView.setText("لم يتم اختيار مشروع بعد");
+        } else {
+            String activeBranch = getSharedPreferences("project_prefs", MODE_PRIVATE)
+                .getString("branch:" + selectedRepo, "الفرع الافتراضي");
+            repoView.setText("المشروع: " + selectedRepo + "\\nفرع العمل: " + activeBranch);
+        }
     }
 
     private void verifyAccount() {
@@ -761,6 +767,7 @@ public class HomeActivity extends Activity {
                         String chosen = names[which];
                         getSharedPreferences("project_prefs", MODE_PRIVATE)
                             .edit().putString(branchPreferenceKey(), chosen).apply();
+                        updateLocalCards();
                         setStatus("تم اختيار الفرع: " + chosen);
                     })
                     .setNegativeButton("إغلاق", null)
@@ -811,7 +818,12 @@ public class HomeActivity extends Activity {
                         else showFileActions(item);
                     })
                     .setPositiveButton("إنشاء ملف هنا", (d, which) -> createFileIn(folder))
-                    .setNegativeButton(folder.isEmpty() ? "إغلاق" : "رجوع", null);
+                    .setNegativeButton("إغلاق", null);
+                if (!folder.isEmpty()) {
+                    int slash = folder.lastIndexOf("/");
+                    String parent = slash < 0 ? "" : folder.substring(0, slash);
+                    dialog.setNeutralButton("المجلد الأعلى", (d, which) -> browseFiles(parent));
+                }
                 dialog.show();
             });
         }, "تعذر استعراض ملفات المشروع");
