@@ -145,6 +145,22 @@ public class HomeActivity extends Activity {
             v -> createFile());
 
         addActionRow(root,
+            "🧩  المشكلات",
+            "عرض المشكلات المفتوحة ومتابعتها",
+            "✍️  إنشاء مشكلة",
+            "كتابة Issue جديد من داخل التطبيق",
+            v -> listCollaborationItems(false),
+            v -> createIssue());
+
+        addActionRow(root,
+            "🔀  طلبات السحب",
+            "استعراض طلبات Pull Requests المفتوحة",
+            "🚀  الإصدارات",
+            "عرض إصدارات المشروع وروابطها",
+            v -> listCollaborationItems(true),
+            v -> listReleases());
+
+        addActionRow(root,
             "📦  نشر مشروع جديد",
             "إنشاء مستودع أو اختيار مستودع ثم رفع ZIP والملفات",
             "🌐  نشر موقع",
@@ -401,6 +417,129 @@ public class HomeActivity extends Activity {
     private void openManager() {
         startActivity(new Intent(this, MainActivity.class));
     }
+    private void listCollaborationItems(boolean pullRequests) {
+        if (!requireProject()) return;
+        runWork(() -> {
+            String endpoint = pullRequests
+                ? repoPath() + "/pulls?state=open&per_page=100"
+                : repoPath() + "/issues?state=open&per_page=100";
+            JSONArray raw = requestArray(endpoint);
+            JSONArray filtered = new JSONArray();
+            for (int i = 0; i < raw.length(); i++) {
+                JSONObject item = raw.optJSONObject(i);
+                if (item == null) continue;
+                boolean isPull = item.has("pull_request");
+                if (isPull == pullRequests) filtered.put(item);
+            }
+            String[] labels = new String[filtered.length()];
+            for (int i = 0; i < filtered.length(); i++) {
+                JSONObject item = filtered.optJSONObject(i);
+                labels[i] = "#" + item.optInt("number") + "  " + item.optString("title");
+            }
+            handler.post(() -> {
+                if (filtered.length() == 0) {
+                    toast(pullRequests ? "لا توجد طلبات سحب مفتوحة." : "لا توجد مشكلات مفتوحة.");
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                    .setTitle(pullRequests ? "طلبات السحب المفتوحة" : "المشكلات المفتوحة")
+                    .setItems(labels, (dialog, which) -> showCollaborationItem(
+                        filtered.optJSONObject(which), pullRequests))
+                    .setNegativeButton("إغلاق", null)
+                    .show();
+            });
+        }, pullRequests ? "تعذر تحميل طلبات السحب" : "تعذر تحميل المشكلات");
+    }
+
+    private void showCollaborationItem(JSONObject item, boolean pullRequest) {
+        if (item == null) return;
+        int number = item.optInt("number");
+        boolean open = "open".equals(item.optString("state"));
+        String title = item.optString("title");
+        String body = item.optString("body", "");
+        if (body.length() > 1800) body = body.substring(0, 1800) + "…";
+        String message = "#" + number + " • " + (open ? "مفتوحة" : "مغلقة") +
+            "\n\n" + (body.isEmpty() ? "لا يوجد وصف." : body);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("فتح في GitHub", (d, w) -> openUrl(item.optString("html_url")))
+            .setNegativeButton("إغلاق", null);
+        dialog.setNeutralButton(open ? "إغلاق العنصر" : "إعادة فتحه", (d, w) ->
+            runWork(() -> {
+                JSONObject update = new JSONObject();
+                update.put("state", open ? "closed" : "open");
+                request("PATCH", repoPath() + (pullRequest ? "/pulls/" : "/issues/") + number, update);
+                handler.post(() -> setStatus((open ? "تم إغلاق #" : "تمت إعادة فتح #") + number));
+            }, "تعذر تحديث الحالة — تحقق من صلاحية Issues أو Pull requests: write"));
+        dialog.show();
+    }
+
+    private void createIssue() {
+        if (!requireProject()) return;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(14), dp(8), dp(14), 0);
+        EditText title = new EditText(this);
+        title.setSingleLine(true);
+        title.setHint("عنوان المشكلة");
+        EditText body = new EditText(this);
+        body.setHint("اشرح المشكلة أو المطلوب");
+        body.setGravity(Gravity.TOP | Gravity.RIGHT);
+        body.setMinLines(5);
+        body.setMaxLines(10);
+        form.addView(title);
+        form.addView(body);
+        new AlertDialog.Builder(this)
+            .setTitle("إنشاء مشكلة جديدة")
+            .setView(form)
+            .setPositiveButton("نشر المشكلة", (dialog, which) -> {
+                String issueTitle = title.getText().toString().trim();
+                String issueBody = body.getText().toString().trim();
+                if (issueTitle.isEmpty()) {
+                    toast("اكتب عنوان المشكلة أولاً.");
+                    return;
+                }
+                runWork(() -> {
+                    JSONObject payload = new JSONObject();
+                    payload.put("title", issueTitle);
+                    payload.put("body", issueBody);
+                    JSONObject created = request("POST", repoPath() + "/issues", payload);
+                    String url = created.optString("html_url", "");
+                    handler.post(() -> {
+                        setStatus("تم إنشاء المشكلة #" + created.optInt("number"));
+                        if (!url.isEmpty()) openUrl(url);
+                    });
+                }, "تعذر إنشاء المشكلة — تحتاج Issues: write");
+            })
+            .setNegativeButton("إلغاء", null)
+            .show();
+    }
+
+    private void listReleases() {
+        if (!requireProject()) return;
+        runWork(() -> {
+            JSONArray releases = requestArray(repoPath() + "/releases?per_page=50");
+            String[] labels = new String[releases.length()];
+            for (int i = 0; i < releases.length(); i++) {
+                JSONObject release = releases.optJSONObject(i);
+                labels[i] = release.optString("tag_name") + " — " + release.optString("name");
+            }
+            handler.post(() -> {
+                if (releases.length() == 0) {
+                    toast("لا توجد إصدارات منشورة لهذا المشروع.");
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                    .setTitle("إصدارات المشروع")
+                    .setItems(labels, (dialog, which) ->
+                        openUrl(releases.optJSONObject(which).optString("html_url")))
+                    .setNegativeButton("إغلاق", null)
+                    .show();
+            });
+        }, "تعذر تحميل الإصدارات");
+    }
+
 
     private void chooseRepository() {
         refreshLocalState();
