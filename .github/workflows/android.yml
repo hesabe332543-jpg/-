@@ -65,9 +65,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v1.7.0-beta.1 app/build/outputs/apk/debug/app-debug.apk \
+          gh release create v1.7.0-beta.2 app/build/outputs/apk/debug/app-debug.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --title "رفيقي GitHub Manager 1.7.0 (نسخة تجريبية)" \
-            --notes "نسخة تجريبية للاختبار. تتضمن شريط تقدم الرفع وخيار رفع ZIP كما هو وتحسين الواجهة. لم تختبر بعد على جميع أجهزة Android." \
+            --title "رفيقي التجريبي 1.7.0-beta.2" \
+            --notes "نسخة تجريبية منفصلة تثبت بجانب رفيقي 1.6 ولا تستبدله. تتضمن شريط تقدم الرفع وخيار رفع ZIP كما هو وتحسين الواجهة. ستحتاج إلى إدخال مفتاح GitHub مرة واحدة داخل هذه النسخة. لم تختبر بعد على جميع أجهزة Android." \
             --prerelease \
             --target "$GITHUB_HEAD_REF"
