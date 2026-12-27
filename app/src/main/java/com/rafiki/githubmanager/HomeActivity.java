@@ -539,10 +539,12 @@ public class HomeActivity extends Activity {
         refreshLocalState();
         if (token.isEmpty()) {
             toast("افتح الإعدادات واتصل بحساب GitHub أولاً.");
+            openSettings();
             return false;
         }
         if (selectedRepo.isEmpty() || !selectedRepo.contains("/")) {
-            toast("اختر مستودعاً من شاشة إدارة المشاريع أولاً.");
+            toast("اختر مستودعاً أولاً. سأفتح شاشة إدارة المشاريع.");
+            openManager();
             return false;
         }
         return true;
