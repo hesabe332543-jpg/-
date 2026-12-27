@@ -2,7 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:allowBackup="false"
-        android:label="رفيقي GitHub"
+        android:label="رفيقي التجريبي"
         android:icon="@drawable/ic_launcher"
         android:roundIcon="@drawable/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar"
@@ -20,7 +20,7 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="rafikigithub" android:host="oauth"/>
+                <data android:scheme="rafikigithubbeta" android:host="oauth"/>
             </intent-filter>
         </activity>
     </application>
