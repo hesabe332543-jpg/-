@@ -498,6 +498,10 @@ public class HomeActivity extends Activity {
     }
 
     private JSONArray requestArray(String path) throws Exception {
+        return requestArray(path, true);
+    }
+
+    private JSONArray requestArray(String path, boolean mayRefresh) throws Exception {
         URL url = new URL(API + path);
         HttpURLConnection c = (HttpURLConnection) url.openConnection();
         c.setRequestMethod("GET");
@@ -517,9 +521,9 @@ public class HomeActivity extends Activity {
             }
         }
         c.disconnect();
-        if (code == 401 && !vault.readRefreshToken().isEmpty()) {
+        if (code == 401 && mayRefresh && !vault.readRefreshToken().isEmpty()) {
             refreshOAuthToken();
-            return requestArray(path);
+            return requestArray(path, false);
         }
         if (code < 200 || code >= 300) throw new IOException("GitHub HTTP " + code + ": " + response);
         return new JSONArray(response.toString());
