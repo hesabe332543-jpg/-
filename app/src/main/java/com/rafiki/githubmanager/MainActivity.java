@@ -557,6 +557,8 @@ public class MainActivity extends Activity {
             final String resultNote = branchNote;
             vault.saveSelectedRepo(fullName);
             selectedRepo = fullName;
+            getSharedPreferences("project_prefs", MODE_PRIVATE)
+                .edit().putString("branch:" + fullName, defaultBranch).apply();
             handler.post(() -> {
                 repoLabel.setText("المستودع المحدد: " + fullName);
                 say("تم إنشاء المستودع بنجاح واختياره تلقائياً: " + fullName +
