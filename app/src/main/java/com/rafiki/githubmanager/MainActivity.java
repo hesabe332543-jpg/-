@@ -965,155 +965,293 @@ public class MainActivity extends Activity {
         savePendingUpload(state);
     }
     private static class UploadFile { String path; byte[] bytes; UploadFile(String p,byte[] b){path=p;bytes=b;} }
-    private void uploadUris(ArrayList<Uri> uris,String destinationRepo,boolean createReviewRequest) {
-        try {
-            ArrayList<UploadFile> files=new ArrayList<>();long total=0;HashSet<String> usedPaths=new HashSet<>();
-            for(Uri uri:uris) {
-                String name=displayName(uri);byte[] data=readUri(uri,25*1024*1024);
-                if(name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
-                    ZipInputStream zis=new ZipInputStream(new ByteArrayInputStream(data));ZipEntry ze;
-                    while((ze=zis.getNextEntry())!=null) {
-                        if(ze.isDirectory())continue;
-                        String entryPath=safePath(ze.getName());if(entryPath.isEmpty())continue;
-                        String folder=name.replaceAll("(?i)[.]zip$","").replaceAll("[^A-Za-z0-9._-]","_");
-                        if(folder.isEmpty())folder="archive";
-                        String path=uniquePath(folder+"/"+entryPath,usedPaths);
-                        ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
-                        while((n=zis.read(buf))>0){out.write(buf,0,n);if(out.size()>20*1024*1024)throw new IOException("ملف داخل ZIP أكبر من 20 MB");}
-                        byte[] bytes=out.toByteArray();total+=bytes.length;files.add(new UploadFile(path,bytes));
-                        if(files.size()>300||total>70L*1024*1024)throw new IOException("تجاوزت الحزمة الحد: 300 ملف أو 70 MB بعد الفك.");
-                    }
-                    zis.close();
-                } else {
-                    total+=data.length;String direct=safePath(name);if(!direct.isEmpty())files.add(new UploadFile(uniquePath(direct,usedPaths),data));
-                    if(files.size()>300||total>70L*1024*1024)throw new IOException("تجاوزت الحزمة الحد المسموح.");
-                }
-            }
-            if(files.isEmpty())throw new IOException("لم يتم العثور على ملفات قابلة للرفع.");
-            final String targetRepo=destinationRepo;
-            String[] pair=targetRepo.split("/",2);if(pair.length!=2)throw new IOException("اختر مستودعاً صحيحاً أولاً.");String owner=pair[0],repo=pair[1];
-            JSONObject meta=request("GET","/repos/"+owner+"/"+repo,null,token);
-            String branch=meta.optString("default_branch","");
-            String chosenBranch=getSharedPreferences("project_prefs",MODE_PRIVATE).getString("branch:"+targetRepo,"");
-            if(!chosenBranch.isEmpty()) branch=chosenBranch;
-            if(branch.isEmpty()) branch="main";
+    private void uploadUris(ArrayList<Uri> unusedUris, String destinationRepo,
+                            boolean createReviewRequest, String folder, JSONObject state) throws Exception {
+        stagePendingSources(state);
+        ArrayList<UploadFile> files = prepareStagedUploadFiles(state);
+        if(files.isEmpty()) throw new IOException("لم يتم العثور على ملفات قابلة للرفع.");
 
-            String parent="";
-            String baseTree="";
-            boolean emptyRepository=false;
+        String[] ownerRepo = destinationRepo.split("/", 2);
+        if(ownerRepo.length!=2) throw new IOException("اسم المستودع الهدف غير صالح.");
+        String owner = ownerRepo[0], repoName = ownerRepo[1];
+
+        JSONObject meta = requestWithRetry("GET", "/repos/"+destinationRepo, null);
+        long repoId = meta.optLong("id", -1);
+        if(state.has("repo_id") && state.optLong("repo_id",-1)!=repoId)
+            throw new IOException("المستودع الهدف لا يطابق عملية الرفع المحفوظة.");
+        state.put("repo_id", repoId);
+
+        String branch = state.optString("branch","");
+        if(branch.isEmpty()) {
+            branch = getSharedPreferences("project_prefs", MODE_PRIVATE)
+                .getString("branch:"+destinationRepo, meta.optString("default_branch","main"));
+            if(branch.isEmpty()) branch = "main";
+            state.put("branch", branch);
+        }
+        savePendingUpload(state);
+
+        boolean emptyRepository = state.optBoolean("empty_repository",false);
+        String parent = state.optString("parent_sha","");
+        String baseTree = state.optString("base_tree_sha","");
+        if(parent.isEmpty() && !emptyRepository) {
             try {
-                JSONObject ref=request("GET","/repos/"+owner+"/"+repo+"/git/ref/heads/"+URLEncoder.encode(branch,"UTF-8"),null,token);
-                parent=ref.getJSONObject("object").getString("sha");
-                JSONObject parentCommit=request("GET","/repos/"+owner+"/"+repo+"/git/commits/"+parent,null,token);
-                baseTree=parentCommit.getJSONObject("tree").getString("sha");
-            } catch(IOException missingRef) {
-                // A new repository created without README has no branch or commit yet.
-                if(meta.optString("default_branch","").isEmpty()) {
-                    emptyRepository=true;
-                    createReviewRequest=false;
+                JSONObject head = requestWithRetry("GET",
+                    "/repos/"+owner+"/"+repoName+"/git/ref/heads/"+URLEncoder.encode(branch,"UTF-8"),null);
+                parent = head.getJSONObject("object").getString("sha");
+                JSONObject parentCommit = requestWithRetry("GET",
+                    "/repos/"+owner+"/"+repoName+"/git/commits/"+parent,null);
+                baseTree = parentCommit.getJSONObject("tree").getString("sha");
+                state.put("parent_sha",parent);
+                state.put("base_tree_sha",baseTree);
+            } catch(IOException headError) {
+                String message = headError.getMessage()==null ? "" : headError.getMessage().toLowerCase(Locale.ROOT);
+                if(message.contains("404") && meta.optString("default_branch","").isEmpty()) {
+                    emptyRepository = true;
+                    createReviewRequest = false;
+                    state.put("empty_repository",true);
+                    state.put("review",false);
                 } else {
-                    throw missingRef;
+                    throw headError;
                 }
             }
+            savePendingUpload(state);
+        }
 
-            JSONArray tree=new JSONArray();
-            int count=0;
-            for(UploadFile f:files) {
-                JSONObject blob=new JSONObject();
-                blob.put("content",Base64.encodeToString(f.bytes,Base64.NO_WRAP));
-                blob.put("encoding","base64");
-                JSONObject made=request("POST","/repos/"+owner+"/"+repo+"/git/blobs",blob,token);
-                JSONObject entry=new JSONObject();
-                entry.put("path",f.path);
+        JSONObject uploaded = state.optJSONObject("uploaded_blobs");
+        if(uploaded==null) uploaded = new JSONObject();
+        int done = uploaded.length();
+        for(UploadFile file:files) {
+            if(!uploaded.optString(file.path,"").isEmpty()) continue;
+            JSONObject blob = new JSONObject();
+            blob.put("content",Base64.encodeToString(file.bytes,Base64.NO_WRAP));
+            blob.put("encoding","base64");
+            JSONObject created = requestWithRetry("POST",
+                "/repos/"+owner+"/"+repoName+"/git/blobs",blob);
+            uploaded.put(file.path,created.getString("sha"));
+            state.put("uploaded_blobs",uploaded);
+            savePendingUpload(state);
+            done++;
+            final int current = done, total = files.size();
+            handler.post(() -> say("رفع الملفات داخل "+folder+" — "+current+" من "+total+
+                "\nتم حفظ تقدم كل ملف. يمكن استكمال الباقي بعد عودة الإنترنت."));
+        }
+
+        String commitSha = state.optString("commit_sha","");
+        if(commitSha.isEmpty()) {
+            JSONArray tree = new JSONArray();
+            for(UploadFile file:files) {
+                JSONObject entry = new JSONObject();
+                entry.put("path",file.path);
                 entry.put("mode","100644");
                 entry.put("type","blob");
-                entry.put("sha",made.getString("sha"));
+                entry.put("sha",uploaded.getString(file.path));
                 tree.put(entry);
-                count++;
-                final int done=count,all=files.size();
-                handler.post(()->say("رفع الملفات إلى GitHub: "+done+" / "+all+"\n"+f.path));
             }
-
-            JSONObject treeBody=new JSONObject();
+            JSONObject treeBody = new JSONObject();
             if(!baseTree.isEmpty()) treeBody.put("base_tree",baseTree);
             treeBody.put("tree",tree);
-            JSONObject newTree=request("POST","/repos/"+owner+"/"+repo+"/git/trees",treeBody,token);
+            JSONObject createdTree = requestWithRetry("POST",
+                "/repos/"+owner+"/"+repoName+"/git/trees",treeBody);
+            String treeSha = createdTree.getString("sha");
 
-            JSONObject commitBody=new JSONObject();
-            commitBody.put("message","رفع ملفات المشروع عبر رفيقي GitHub");
-            commitBody.put("tree",newTree.getString("sha"));
+            JSONObject commitBody = new JSONObject();
+            commitBody.put("message","رفع ملفات إلى "+folder+" عبر رفيقي GitHub");
+            commitBody.put("tree",treeSha);
             if(!parent.isEmpty()) commitBody.put("parents",new JSONArray().put(parent));
-            JSONObject newCommit=request("POST","/repos/"+owner+"/"+repo+"/git/commits",commitBody,token);
+            JSONObject createdCommit = requestWithRetry("POST",
+                "/repos/"+owner+"/"+repoName+"/git/commits",commitBody);
+            commitSha = createdCommit.getString("sha");
+            state.put("tree_sha",treeSha);
+            state.put("commit_sha",commitSha);
+            state.put("phase","commit_ready");
+            savePendingUpload(state);
+        }
 
-            String targetBranch=branch;
-            if(emptyRepository) {
-                JSONObject createRef=new JSONObject();
-                createRef.put("ref","refs/heads/"+branch);
-                createRef.put("sha",newCommit.getString("sha"));
-                request("POST","/repos/"+owner+"/"+repo+"/git/refs",createRef,token);
-                try {
-                    JSONObject defaultBranchUpdate=new JSONObject();
-                    defaultBranchUpdate.put("default_branch",branch);
-                    request("PATCH","/repos/"+owner+"/"+repo,defaultBranchUpdate,token);
-                } catch(Exception ignored) {
-                    // GitHub may set the first branch as default automatically.
-                }
-            } else if(createReviewRequest) {
-                targetBranch="rafiki/upload-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new java.util.Date());
-                JSONObject createRef=new JSONObject();
-                createRef.put("ref","refs/heads/"+targetBranch);
-                createRef.put("sha",newCommit.getString("sha"));
-                request("POST","/repos/"+owner+"/"+repo+"/git/refs",createRef,token);
-            } else {
-                JSONObject patch=new JSONObject();
-                patch.put("sha",newCommit.getString("sha"));
-                patch.put("force",false);
-                request("PATCH","/repos/"+owner+"/"+repo+"/git/refs/heads/"+URLEncoder.encode(branch,"UTF-8"),patch,token);
-            }
+        boolean review = state.optBoolean("review",createReviewRequest) && !emptyRepository;
+        String targetBranch = state.optString("target_branch","");
+        if(targetBranch.isEmpty()) {
+            targetBranch = review ? "rafiki/upload-"+state.getString("session_id") : branch;
+            state.put("target_branch",targetBranch);
+            savePendingUpload(state);
+        }
 
-            if(createReviewRequest && !emptyRepository) {
-                String compareUrl="https://github.com/"+targetRepo+"/compare/"+branch+"..."+targetBranch;
-                try {
-                    JSONObject pull=new JSONObject();
-                    pull.put("title","رفع ملفات المشروع عبر رفيقي");
+        if(review) {
+            ensureUploadBranch(owner,repoName,targetBranch,commitSha);
+        } else {
+            ensureDirectUploadBranch(owner,repoName,branch,parent,commitSha);
+        }
+        state.put("phase","branch_ready");
+        savePendingUpload(state);
+
+        if(review) {
+            String pullUrl = state.optString("pull_request_url","");
+            if(pullUrl.isEmpty()) {
+                pullUrl = findExistingUploadPullRequest(owner,repoName,targetBranch,branch);
+                if(pullUrl.isEmpty()) {
+                    JSONObject pull = new JSONObject();
+                    pull.put("title","رفع ملفات إلى "+folder+" عبر رفيقي");
                     pull.put("head",targetBranch);
                     pull.put("base",branch);
-                    pull.put("body","تم رفع "+files.size()+" ملفاً (بعد فك الضغط إن وُجد) إلى فرع منفصل بواسطة تطبيق رفيقي. راجع التغييرات قبل الدمج.");
-                    JSONObject prResult=request("POST","/repos/"+owner+"/"+repo+"/pulls",pull,token);
-                    String prUrl=prResult.optString("html_url",compareUrl);
-                    final String completedBranch=targetBranch;
-                    handler.post(()->{
-                        say("اكتمل الرفع بأمان: "+files.size()+" ملفاً إلى الفرع "+completedBranch+
-                            "\nتم إنشاء طلب مراجعة قبل دمج التغييرات:\n"+prUrl);
-                        new AlertDialog.Builder(this)
-                            .setTitle("تم الرفع وإنشاء طلب مراجعة")
-                            .setMessage(prUrl)
-                            .setPositiveButton("فتح طلب المراجعة",(d,w)->openUrl(prUrl))
-                            .setNegativeButton("إغلاق",null)
-                            .show();
-                    });
-                } catch(Exception prError) {
-                    final String uploadedBranch=targetBranch;
-                    handler.post(()->{
-                        say("تم رفع الملفات إلى الفرع "+uploadedBranch+
-                            "، لكن تعذر إنشاء Pull Request تلقائياً. افتح الرابط للمقارنة:\n"+compareUrl+
-                            "\nالسبب: "+prError.getMessage());
-                        new AlertDialog.Builder(this)
-                            .setTitle("تم الرفع لكن طلب المراجعة لم يُنشأ")
-                            .setMessage(compareUrl+"\n\n"+prError.getMessage())
-                            .setPositiveButton("فتح المقارنة",(d,w)->openUrl(compareUrl))
-                            .setNegativeButton("إغلاق",null)
-                            .show();
-                    });
+                    pull.put("body","تم رفع الملفات داخل المجلد "+folder+
+                        " بواسطة تطبيق رفيقي. راجع التغييرات قبل الدمج.");
+                    JSONObject result = requestWithRetry("POST",
+                        "/repos/"+owner+"/"+repoName+"/pulls",pull);
+                    pullUrl = result.optString("html_url","");
+                }
+                if(pullUrl.isEmpty()) throw new IOException("تم رفع الفرع لكن لم يرجع GitHub رابط طلب المراجعة.");
+                state.put("pull_request_url",pullUrl);
+                savePendingUpload(state);
+            }
+            completePendingUpload(state,
+                "اكتمل رفع "+files.size()+" ملفاً داخل "+folder+
+                    "، وتم إنشاء طلب مراجعة قبل الدمج.",
+                pullUrl);
+        } else {
+            String url = "https://github.com/"+destinationRepo+"/tree/"+targetBranch+"/"+Uri.encode(folder,"/");
+            completePendingUpload(state,
+                "اكتمل رفع "+files.size()+" ملفاً داخل المجلد المستقل "+folder+".",
+                url);
+        }
+    }
+ 
+    private ArrayList<UploadFile> prepareStagedUploadFiles(JSONObject state) throws Exception {
+        ArrayList<UploadFile> files = new ArrayList<>();
+        HashSet<String> usedPaths = new HashSet<>();
+        long total = 0;
+        JSONArray sources = state.getJSONArray("sources");
+        String folder = state.getString("folder");
+        File sessionDir = uploadSessionDirectory(state);
+
+        for(int i=0;i<sources.length();i++) {
+            JSONObject source = sources.getJSONObject(i);
+            File sourceFile = new File(sessionDir,source.getString("local_name"));
+            if(!sourceFile.exists())
+                throw new IOException("الملف المؤقت مفقود: "+source.optString("name")+". أعد اختياره بعد إلغاء العملية.");
+            String originalName = source.optString("name","upload.bin");
+            String safeName = safePath(originalName.replace('\\','/'));
+            if(safeName.contains("/")) safeName = safeName.substring(safeName.lastIndexOf('/')+1);
+            if(safeName.isEmpty()) safeName = "upload.bin";
+
+            if(originalName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                String archiveFolder = safeName.replaceAll("(?i)\\.zip$","")
+                    .replaceAll("[^A-Za-z0-9._-]","_");
+                if(archiveFolder.isEmpty() || archiveFolder.equalsIgnoreCase(".git")) archiveFolder = "archive";
+                try(ZipInputStream zip = new ZipInputStream(new FileInputStream(sourceFile))) {
+                    ZipEntry entry;
+                    while((entry=zip.getNextEntry())!=null) {
+                        if(entry.isDirectory()) continue;
+                        String relative = safePath(entry.getName());
+                        if(relative.isEmpty()) continue;
+                        String targetPath = uniquePath(folder+"/"+archiveFolder+"/"+relative,usedPaths);
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                        byte[] buffer = new byte[8192];
+                        int n;
+                        while((n=zip.read(buffer))>0) {
+                            bytes.write(buffer,0,n);
+                            if(bytes.size()>20L*1024*1024)
+                                throw new IOException("ملف داخل ZIP أكبر من 20 MB: "+relative);
+                        }
+                        byte[] content = bytes.toByteArray();
+                        total += content.length;
+                        files.add(new UploadFile(targetPath,content));
+                        if(files.size()>300 || total>70L*1024*1024)
+                            throw new IOException("تجاوزت الحزمة الحد: 300 ملف أو 70 MB بعد فك الضغط.");
+                    }
                 }
             } else {
-                final String completionMessage=emptyRepository
-                    ? "المستودع كان فارغاً؛ أنشأنا أول commit والفرع "+branch+" ورفعنا "+files.size()+" ملفاً."
-                    : "اكتمل الرفع المباشر إلى الفرع "+branch+" بعدد "+files.size()+" ملفاً.";
-                final String completedBranch=targetBranch;
-                handler.post(()->say(completionMessage+"\nhttps://github.com/"+targetRepo+"/tree/"+completedBranch));
+                byte[] content;
+                try(FileInputStream in=new FileInputStream(sourceFile);
+                    ByteArrayOutputStream out=new ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[8192];
+                    int n;
+                    while((n=in.read(buffer))>0) out.write(buffer,0,n);
+                    content = out.toByteArray();
+                }
+                total += content.length;
+                files.add(new UploadFile(uniquePath(folder+"/"+safeName,usedPaths),content));
+                if(files.size()>300 || total>70L*1024*1024)
+                    throw new IOException("تجاوزت الحزمة الحد: 300 ملف أو 70 MB.");
             }
-        } catch(Exception e) { handler.post(()->say("فشل الرفع: "+e.getMessage())); }
+        }
+        return files;
+    }
+
+    private JSONObject requestWithRetry(String method, String path, JSONObject body) throws Exception {
+        Exception last = null;
+        for(int attempt=0;attempt<3;attempt++) {
+            try {
+                return request(method,path,body);
+            } catch(Exception e) {
+                last = e;
+                String message = e.getMessage()==null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
+                boolean permanent = message.contains("http 400") || message.contains("http 401") ||
+                    message.contains("http 403") || message.contains("http 404") ||
+                    message.contains("http 409") || message.contains("http 422");
+                if(permanent || attempt==2) throw e;
+                try { Thread.sleep(800L*(attempt+1)); }
+                catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("توقفت إعادة المحاولة.");
+                }
+            }
+        }
+        throw last==null ? new IOException("تعذر الاتصال بـ GitHub.") : last;
+    }
+
+    private JSONObject getBranchRefOrNull(String owner,String repo,String branch) throws Exception {
+        try {
+            return requestWithRetry("GET","/repos/"+owner+"/"+repo+"/git/ref/heads/"+
+                URLEncoder.encode(branch,"UTF-8"),null);
+        } catch(IOException e) {
+            String message=e.getMessage()==null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
+            if(message.contains("http 404") || message.contains("not found")) return null;
+            throw e;
+        }
+    }
+
+    private void ensureUploadBranch(String owner,String repo,String branch,String commitSha) throws Exception {
+        JSONObject existing = getBranchRefOrNull(owner,repo,branch);
+        if(existing!=null) {
+            String currentSha=existing.getJSONObject("object").getString("sha");
+            if(!commitSha.equals(currentSha))
+                throw new IOException("يوجد فرع بنفس اسم الرفع لكنه يشير إلى تغييرات مختلفة. لن أستبدله حفاظاً على ملفاتك.");
+            return;
+        }
+        JSONObject create = new JSONObject();
+        create.put("ref","refs/heads/"+branch);
+        create.put("sha",commitSha);
+        requestWithRetry("POST","/repos/"+owner+"/"+repo+"/git/refs",create);
+    }
+
+    private void ensureDirectUploadBranch(String owner,String repo,String branch,String parentSha,String commitSha) throws Exception {
+        JSONObject current = getBranchRefOrNull(owner,repo,branch);
+        if(current!=null) {
+            String currentSha=current.getJSONObject("object").getString("sha");
+            if(commitSha.equals(currentSha)) return;
+            if(parentSha.isEmpty() || !parentSha.equals(currentSha))
+                throw new IOException("تغير الفرع أثناء توقف الرفع. لم أكتب فوق التعديلات الجديدة؛ راجع الفرع ثم أعد العملية.");
+            JSONObject patch = new JSONObject();
+            patch.put("sha",commitSha);
+            patch.put("force",false);
+            requestWithRetry("PATCH","/repos/"+owner+"/"+repo+"/git/refs/heads/"+
+                URLEncoder.encode(branch,"UTF-8"),patch);
+            return;
+        }
+        if(!parentSha.isEmpty())
+            throw new IOException("فرع العمل لم يعد موجوداً. لن أنشئه تلقائياً حتى لا أغير هيكل المشروع.");
+        JSONObject create = new JSONObject();
+        create.put("ref","refs/heads/"+branch);
+        create.put("sha",commitSha);
+        requestWithRetry("POST","/repos/"+owner+"/"+repo+"/git/refs",create);
+    }
+
+    private String findExistingUploadPullRequest(String owner,String repo,String headBranch,String baseBranch) throws Exception {
+        String head = URLEncoder.encode(owner+":"+headBranch,"UTF-8");
+        String base = URLEncoder.encode(baseBranch,"UTF-8");
+        JSONArray existing = requestArray("/repos/"+owner+"/"+repo+"/pulls?state=open&head="+head+"&base="+base,token);
+        if(existing.length()==0) return "";
+        JSONObject first = existing.optJSONObject(0);
+        return first==null ? "" : first.optString("html_url","");
     }
     private byte[] readUri(Uri uri,int max) throws Exception {
         try(InputStream in=getContentResolver().openInputStream(uri);ByteArrayOutputStream out=new ByteArrayOutputStream()){
