@@ -282,20 +282,21 @@ public class SettingsActivity extends Activity {
         }).start();
     }
 
-    private void saveOAuthCredentials(boolean showMessage) {
+    private boolean saveOAuthCredentials(boolean showMessage) {
         String clientId = clientIdInput.getText().toString().trim();
         String clientSecret = clientSecretInput.getText().toString().trim();
         if (clientId.isEmpty() || clientSecret.isEmpty()) {
             toast("أدخل Client ID وClient Secret معاً.");
-            return;
+            return false;
         }
         try {
             vault.saveClientId(clientId);
             vault.saveClientSecret(clientSecret);
             if (showMessage) setPageStatus("تم حفظ إعدادات OAuth. Client Secret محفوظ بتشفير Android Keystore.");
-            return;
+            return true;
         } catch (Exception e) {
             setPageStatus("تعذر حفظ إعدادات OAuth: " + e.getMessage());
+            return false;
         }
     }
 
@@ -306,7 +307,7 @@ public class SettingsActivity extends Activity {
             toast("أدخل Client ID وClient Secret أولاً.");
             return;
         }
-        saveOAuthCredentials(false);
+        if (!saveOAuthCredentials(false)) return;
         try {
             byte[] random = new byte[32];
             new SecureRandom().nextBytes(random);
