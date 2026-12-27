@@ -31,11 +31,15 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 public class HomeActivity extends Activity {
     private static final String API = "https://api.github.com";
+    private static final int REQUEST_SAVE_DOWNLOAD = 73;
+    private String pendingDownloadApiPath = "";
+    private String pendingDownloadName = "";
     private static final int BG = Color.rgb(10, 17, 25);
     private static final int PANEL = Color.rgb(19, 31, 43);
     private static final int CYAN = Color.rgb(94, 226, 235);
@@ -116,6 +120,30 @@ public class HomeActivity extends Activity {
         root.addView(accountCard);
 
         addSection(root, "إجراءات سريعة");
+        addActionRow(root,
+            "📚  اختيار المستودع",
+            "التبديل بين مشاريعك الخاصة والعامة",
+            "🌿  فرع العمل",
+            "اختيار الفرع الذي ستعمل عليه الأدوات",
+            v -> chooseRepository(),
+            v -> chooseBranch());
+
+        addActionRow(root,
+            "🗂  ملفات المشروع",
+            "استعراض الملفات وتعديل النصوص أو حذفها",
+            "▶️  تشغيل سير العمل",
+            "بدء بناء أو نشر من GitHub Actions",
+            v -> browseFiles(""),
+            v -> dispatchWorkflow());
+
+        addActionRow(root,
+            "📥  تنزيل نسخة ZIP",
+            "حفظ نسخة كاملة من المشروع على الهاتف",
+            "📝  إنشاء ملف",
+            "إضافة ملف نصي جديد مباشرة إلى المستودع",
+            v -> downloadRepositoryArchive(),
+            v -> createFile());
+
         addActionRow(root,
             "📦  نشر مشروع جديد",
             "إنشاء مستودع أو اختيار مستودع ثم رفع ZIP والملفات",
@@ -374,6 +402,391 @@ public class HomeActivity extends Activity {
         startActivity(new Intent(this, MainActivity.class));
     }
 
+    private void chooseRepository() {
+        refreshLocalState();
+        if (token.isEmpty()) {
+            toast("سجّل الدخول أولاً من إدارة المشاريع.");
+            openManager();
+            return;
+        }
+        runWork(() -> {
+            JSONArray all = new JSONArray();
+            for (int page = 1; page <= 10; page++) {
+                JSONArray part = requestArray("/user/repos?visibility=all&affiliation=owner,collaborator,organization_member&per_page=100&sort=updated&page=" + page);
+                for (int i = 0; i < part.length(); i++) all.put(part.get(i));
+                if (part.length() < 100) break;
+            }
+            String[] labels = new String[all.length()];
+            for (int i = 0; i < all.length(); i++) {
+                JSONObject item = all.optJSONObject(i);
+                labels[i] = item.optString("full_name") +
+                    (item.optBoolean("private") ? "  • خاص" : "  • عام");
+            }
+            handler.post(() -> {
+                new AlertDialog.Builder(this)
+                    .setTitle("اختر مشروع GitHub")
+                    .setItems(labels, (dialog, which) -> {
+                        JSONObject item = all.optJSONObject(which);
+                        if (item == null) return;
+                        selectedRepo = item.optString("full_name");
+                        vault.saveSelectedRepo(selectedRepo);
+                        getSharedPreferences("project_prefs", MODE_PRIVATE)
+                            .edit().remove("branch:" + selectedRepo).apply();
+                        updateLocalCards();
+                        setStatus("تم اختيار المشروع: " + selectedRepo);
+                    })
+                    .setNegativeButton("إغلاق", null)
+                    .show();
+            });
+        }, "تعذر تحميل المستودعات");
+    }
+
+    private String branchPreferenceKey() {
+        return "branch:" + selectedRepo;
+    }
+
+    private String branchForProject() throws Exception {
+        String saved = getSharedPreferences("project_prefs", MODE_PRIVATE)
+            .getString(branchPreferenceKey(), "");
+        if (!saved.isEmpty()) return saved;
+        JSONObject repo = request("GET", repoPath(), null);
+        return repo.optString("default_branch", "main");
+    }
+
+    private void chooseBranch() {
+        if (!requireProject()) return;
+        runWork(() -> {
+            JSONArray branches = requestArray(repoPath() + "/branches?per_page=100");
+            if (branches.length() == 0) throw new IOException("لم أجد فروعاً في هذا المستودع.");
+            String[] names = new String[branches.length()];
+            for (int i = 0; i < branches.length(); i++) {
+                names[i] = branches.optJSONObject(i).optString("name");
+            }
+            String active = branchForProject();
+            handler.post(() -> {
+                new AlertDialog.Builder(this)
+                    .setTitle("فرع العمل الحالي: " + active)
+                    .setItems(names, (dialog, which) -> {
+                        String chosen = names[which];
+                        getSharedPreferences("project_prefs", MODE_PRIVATE)
+                            .edit().putString(branchPreferenceKey(), chosen).apply();
+                        setStatus("تم اختيار الفرع: " + chosen);
+                    })
+                    .setNegativeButton("إغلاق", null)
+                    .show();
+            });
+        }, "تعذر تحميل الفروع");
+    }
+
+    private String encodePath(String path) throws Exception {
+        StringBuilder encoded = new StringBuilder();
+        String[] parts = path.split("/");
+        for (String part : parts) {
+            if (encoded.length() > 0) encoded.append("/");
+            encoded.append(URLEncoder.encode(part, "UTF-8").replace("+", "%20"));
+        }
+        return encoded.toString();
+    }
+
+    private String safeProjectPath(String raw) throws IOException {
+        String p = raw.replace('\\', '/').trim();
+        while (p.startsWith("/")) p = p.substring(1);
+        if (p.isEmpty() || p.contains("../") || p.equals("..") || p.contains("/..")) {
+            throw new IOException("مسار الملف غير صالح.");
+        }
+        return p;
+    }
+
+    private void browseFiles(String folder) {
+        if (!requireProject()) return;
+        runWork(() -> {
+            String branch = branchForProject();
+            String pathPart = folder.isEmpty() ? "" : "/" + encodePath(folder);
+            JSONArray entries = requestArray(repoPath() + "/contents" + pathPart + "?ref=" + URLEncoder.encode(branch, "UTF-8"));
+            String[] labels = new String[entries.length()];
+            for (int i = 0; i < entries.length(); i++) {
+                JSONObject item = entries.optJSONObject(i);
+                String name = item.optString("name");
+                labels[i] = "dir".equals(item.optString("type")) ? "📁  " + name : "📄  " + name;
+            }
+            handler.post(() -> {
+                AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                    .setTitle(folder.isEmpty() ? selectedRepo : folder)
+                    .setItems(labels, (d, which) -> {
+                        JSONObject item = entries.optJSONObject(which);
+                        if (item == null) return;
+                        String itemPath = item.optString("path");
+                        if ("dir".equals(item.optString("type"))) browseFiles(itemPath);
+                        else showFileActions(item);
+                    })
+                    .setPositiveButton("إنشاء ملف هنا", (d, which) -> createFileIn(folder))
+                    .setNegativeButton(folder.isEmpty() ? "إغلاق" : "رجوع", null);
+                dialog.show();
+            });
+        }, "تعذر استعراض ملفات المشروع");
+    }
+
+    private void showFileActions(JSONObject file) {
+        String path = file.optString("path");
+        new AlertDialog.Builder(this)
+            .setTitle(file.optString("name"))
+            .setItems(new String[]{"فتح / تعديل", "حذف الملف", "فتح في GitHub"}, (dialog, which) -> {
+                if (which == 0) editTextFile(path);
+                else if (which == 1) confirmDeleteFile(file);
+                else openUrl(file.optString("html_url"));
+            })
+            .setNegativeButton("إلغاء", null)
+            .show();
+    }
+
+    private boolean isLikelyTextFile(String path) {
+        String p = path.toLowerCase(Locale.ROOT);
+        String[] extensions = {".txt", ".md", ".markdown", ".java", ".kt", ".xml",
+            ".json", ".gradle", ".yml", ".yaml", ".html", ".htm", ".css", ".js",
+            ".ts", ".py", ".properties", ".sh", ".csv", ".toml", ".ini", ".sql",
+            ".gitignore", ".conf", ".log"};
+        if (!p.contains(".")) return true;
+        for (String extension : extensions) if (p.endsWith(extension)) return true;
+        return false;
+    }
+
+    private void editTextFile(String path) {
+        runWork(() -> {
+            String branch = branchForProject();
+            JSONObject file = request("GET", repoPath() + "/contents/" + encodePath(path) +
+                "?ref=" + URLEncoder.encode(branch, "UTF-8"), null);
+            long size = file.optLong("size", 0);
+            if (size > 500000) throw new IOException("الملف كبير جداً للتحرير داخل الهاتف (الحد 500 KB).");
+            if (!isLikelyTextFile(path)) {
+                handler.post(() -> new AlertDialog.Builder(this)
+                    .setTitle("ملف غير نصي")
+                    .setMessage("هذا الملف يبدو ثنائياً، لذلك لن أفتحه كمحرر نصوص حتى لا يتلف. يمكنك فتحه في GitHub.")
+                    .setPositiveButton("فتح في GitHub", (d, w) -> openUrl(file.optString("html_url")))
+                    .setNegativeButton("إغلاق", null).show());
+                return;
+            }
+            String encoded = file.optString("content", "").replace("\\n", "");
+            byte[] decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
+            String text = new String(decoded, StandardCharsets.UTF_8);
+            String sha = file.optString("sha");
+            handler.post(() -> showTextEditor(path, text, sha, branch));
+        }, "تعذر فتح الملف");
+    }
+
+    private void showTextEditor(String path, String content, String sha, String branch) {
+        EditText editor = new EditText(this);
+        editor.setText(content);
+        editor.setTextSize(13);
+        editor.setGravity(Gravity.TOP | Gravity.RIGHT);
+        editor.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        editor.setMinLines(10);
+        editor.setMaxLines(20);
+        editor.setPadding(dp(12), dp(10), dp(12), dp(10));
+        new AlertDialog.Builder(this)
+            .setTitle("تحرير: " + path)
+            .setView(editor)
+            .setPositiveButton("حفظ التعديلات", (dialog, which) -> {
+                String updated = editor.getText().toString();
+                runWork(() -> {
+                    JSONObject body = new JSONObject();
+                    body.put("message", "Update " + path + " using Rafiki");
+                    body.put("content", android.util.Base64.encodeToString(
+                        updated.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP));
+                    body.put("sha", sha);
+                    body.put("branch", branch);
+                    request("PUT", repoPath() + "/contents/" + encodePath(path), body);
+                    handler.post(() -> setStatus("تم حفظ التعديلات في " + path));
+                }, "تعذر حفظ الملف");
+            })
+            .setNegativeButton("إلغاء", null)
+            .show();
+    }
+
+    private void confirmDeleteFile(JSONObject file) {
+        String path = file.optString("path");
+        String sha = file.optString("sha");
+        new AlertDialog.Builder(this)
+            .setTitle("تأكيد حذف الملف")
+            .setMessage("سيتم حذف " + path + " بإنشاء commit جديد في الفرع المحدد. لا يمكن التراجع عنه من داخل التطبيق.")
+            .setPositiveButton("حذف", (dialog, which) -> runWork(() -> {
+                String branch = branchForProject();
+                JSONObject body = new JSONObject();
+                body.put("message", "Delete " + path + " using Rafiki");
+                body.put("sha", sha);
+                body.put("branch", branch);
+                request("DELETE", repoPath() + "/contents/" + encodePath(path), body);
+                handler.post(() -> setStatus("تم حذف الملف: " + path));
+            }, "تعذر حذف الملف"))
+            .setNegativeButton("إلغاء", null)
+            .show();
+    }
+
+    private void createFile() {
+        createFileIn("");
+    }
+
+    private void createFileIn(String folder) {
+        if (!requireProject()) return;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(12), dp(8), dp(12), 0);
+        EditText name = new EditText(this);
+        name.setSingleLine(true);
+        name.setHint(folder.isEmpty() ? "مسار الملف مثلاً README.md" : "اسم الملف داخل " + folder);
+        EditText content = new EditText(this);
+        content.setHint("محتوى الملف");
+        content.setGravity(Gravity.TOP | Gravity.RIGHT);
+        content.setMinLines(6);
+        content.setMaxLines(12);
+        form.addView(name);
+        form.addView(content);
+        new AlertDialog.Builder(this)
+            .setTitle("إنشاء ملف نصي")
+            .setView(form)
+            .setPositiveButton("إنشاء وحفظ", (dialog, which) -> {
+                String fileName = name.getText().toString().trim();
+                if (!folder.isEmpty() && !fileName.startsWith(folder + "/")) fileName = folder + "/" + fileName;
+                final String target;
+                try { target = safeProjectPath(fileName); }
+                catch (Exception e) { toast(e.getMessage()); return; }
+                final String data = content.getText().toString();
+                runWork(() -> {
+                    String branch = branchForProject();
+                    JSONObject body = new JSONObject();
+                    body.put("message", "Create " + target + " using Rafiki");
+                    body.put("content", android.util.Base64.encodeToString(
+                        data.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP));
+                    body.put("branch", branch);
+                    request("PUT", repoPath() + "/contents/" + encodePath(target), body);
+                    handler.post(() -> setStatus("تم إنشاء الملف: " + target));
+                }, "تعذر إنشاء الملف");
+            })
+            .setNegativeButton("إلغاء", null)
+            .show();
+    }
+
+    private void dispatchWorkflow() {
+        if (!requireProject()) return;
+        runWork(() -> {
+            JSONObject response = request("GET", repoPath() + "/actions/workflows?per_page=100", null);
+            JSONArray workflows = response.optJSONArray("workflows");
+            if (workflows == null || workflows.length() == 0) {
+                throw new IOException("لا توجد ملفات سير عمل Actions في هذا المستودع.");
+            }
+            String[] labels = new String[workflows.length()];
+            for (int i = 0; i < workflows.length(); i++) {
+                JSONObject workflow = workflows.optJSONObject(i);
+                labels[i] = workflow.optString("name") + "  (" + workflow.optString("state") + ")";
+            }
+            handler.post(() -> new AlertDialog.Builder(this)
+                .setTitle("اختر سير العمل لتشغيله")
+                .setItems(labels, (dialog, which) -> {
+                    JSONObject workflow = workflows.optJSONObject(which);
+                    if (workflow == null) return;
+                    String id = workflow.optString("id");
+                    new AlertDialog.Builder(this)
+                        .setTitle("تشغيل " + workflow.optString("name"))
+                        .setMessage("سيتم تشغيله على الفرع: " + getSharedPreferences("project_prefs", MODE_PRIVATE)
+                            .getString(branchPreferenceKey(), "الفرع الافتراضي") + ". تأكد أن هذا السير يدعم workflow_dispatch.")
+                        .setPositiveButton("تشغيل الآن", (d, w) -> runWork(() -> {
+                            String branch = branchForProject();
+                            JSONObject body = new JSONObject();
+                            body.put("ref", branch);
+                            request("POST", repoPath() + "/actions/workflows/" + id + "/dispatches", body);
+                            handler.post(() -> setStatus("أرسلنا طلب تشغيل " + workflow.optString("name") +
+                                " على الفرع " + branch + ". افتح حالة البناء لمتابعته."));
+                        }, "تعذر تشغيل سير العمل — قد يحتاج Actions: write أو workflow_dispatch"))
+                        .setNegativeButton("إلغاء", null)
+                        .show();
+                })
+                .setNegativeButton("إغلاق", null)
+                .show());
+        }, "تعذر تحميل ملفات Actions");
+    }
+
+    private void downloadRepositoryArchive() {
+        if (!requireProject()) return;
+        runWork(() -> {
+            String branch = branchForProject();
+            String[] repoName = selectedRepo.split("/", 2);
+            String fileName = repoName[1] + "-" + branch.replaceAll("[^A-Za-z0-9._-]", "_") + ".zip";
+            handler.post(() -> requestDownload(
+                repoPath() + "/zipball/" + URLEncoder.encode(branch), fileName));
+        }, "تعذر تجهيز نسخة المشروع");
+    }
+
+    private void requestDownload(String apiPath, String fileName) {
+        pendingDownloadApiPath = apiPath;
+        pendingDownloadName = fileName;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, fileName);
+        startActivityForResult(intent, REQUEST_SAVE_DOWNLOAD);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_SAVE_DOWNLOAD || resultCode != RESULT_OK ||
+            data == null || data.getData() == null) return;
+        Uri destination = data.getData();
+        String apiPath = pendingDownloadApiPath;
+        String name = pendingDownloadName;
+        pendingDownloadApiPath = "";
+        pendingDownloadName = "";
+        runWork(() -> downloadToUri(apiPath, destination), "تعذر تنزيل " + name);
+    }
+
+    private void downloadToUri(String apiPath, Uri destination) throws Exception {
+        URL url = new URL(API + apiPath);
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(30000);
+        connection.setReadTimeout(60000);
+        connection.setRequestProperty("Authorization", "Bearer " + token);
+        connection.setRequestProperty("Accept", "application/vnd.github+json");
+        connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+        int code = connection.getResponseCode();
+        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+            String location = connection.getHeaderField("Location");
+            connection.disconnect();
+            if (location == null || !location.startsWith("https://")) {
+                throw new IOException("رابط التنزيل الذي أعاده GitHub غير صالح.");
+            }
+            connection = (HttpURLConnection) new URL(location).openConnection();
+            connection.setConnectTimeout(30000);
+            connection.setReadTimeout(120000);
+            code = connection.getResponseCode();
+        }
+        if (code < 200 || code >= 300) {
+            InputStream error = connection.getErrorStream();
+            if (error != null) error.close();
+            connection.disconnect();
+            throw new IOException("فشل التنزيل من GitHub (HTTP " + code + ").");
+        }
+        long expected = connection.getContentLengthLong();
+        try (InputStream in = connection.getInputStream();
+             OutputStream out = getContentResolver().openOutputStream(destination, "w")) {
+            if (out == null) throw new IOException("تعذر فتح مكان حفظ الملف.");
+            byte[] buffer = new byte[16384];
+            long total = 0;
+            int count;
+            while ((count = in.read(buffer)) != -1) {
+                out.write(buffer, 0, count);
+                total += count;
+                final long done = total;
+                if (total % (1024 * 1024) < buffer.length) {
+                    handler.post(() -> setStatus("جارٍ التنزيل: " + (done / 1024) + " KB"));
+                }
+            }
+            out.flush();
+            handler.post(() -> setStatus("اكتمل التنزيل: " + (total / 1024) + " KB" +
+                (expected > 0 ? " من " + (expected / 1024) + " KB" : "") + "."));
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     private void openUrl(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -553,7 +966,8 @@ public class HomeActivity extends Activity {
                 if (item.optBoolean("expired")) {
                     toast("انتهت صلاحية هذا الملف. أعد تشغيل البناء لإنشاء ملف جديد.");
                 } else if (!url.isEmpty()) {
-                    openUrl(url);
+                    requestDownload(repoPath() + "/actions/artifacts/" + item.optLong("id") + "/zip",
+                        item.optString("name", "github-artifact") + ".zip");
                 }
             })
             .setNegativeButton("إغلاق", null)
