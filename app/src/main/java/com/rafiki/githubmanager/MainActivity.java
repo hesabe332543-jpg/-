@@ -649,6 +649,18 @@ public class MainActivity extends Activity {
         catch(Exception e) { say("تعذر فتح GitHub."); }
     }
 
+    private void openUrl(String url) {
+        if (url == null || url.trim().isEmpty()) {
+            say("الرابط غير متاح.");
+            return;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            say("تعذر فتح الرابط. انسخه وافتحه من المتصفح.");
+        }
+    }
+
     @Override protected void onActivityResult(int req,int result,Intent data) {
         super.onActivityResult(req,result,data);
         if(req!=PICK_FILES||result!=RESULT_OK||data==null)return;
