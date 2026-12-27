@@ -246,27 +246,31 @@ public class HomeActivity extends Activity {
                               View.OnClickListener left, View.OnClickListener right) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        Button a = actionButton(leftTitle, leftDesc, true);
-        Button b = actionButton(rightTitle, rightDesc, false);
-        row.addView(a, new LinearLayout.LayoutParams(0, dp(104), 1));
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(104), 1);
+        View a = actionCard(leftTitle, leftDesc, true, left);
+        View b = actionCard(rightTitle, rightDesc, false, right);
+        row.addView(a, new LinearLayout.LayoutParams(0, dp(112), 1));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(112), 1);
         bp.setMargins(dp(8), 0, 0, 0);
         row.addView(b, bp);
-        a.setOnClickListener(left);
-        b.setOnClickListener(right);
         root.addView(row);
     }
 
-    private Button actionButton(String title, String desc, boolean primary) {
-        Button b = new Button(this);
-        b.setText(title + "\n" + desc);
-        b.setTextSize(12);
-        b.setAllCaps(false);
-        b.setGravity(Gravity.CENTER);
-        b.setTextColor(primary ? 0xffeaffff : 0xffd7e8ed);
-        b.setPadding(dp(8), dp(6), dp(8), dp(6));
-        b.setBackground(rounded(primary ? 0xff16424c : PANEL, 0xff294553, 18));
-        return b;
+    private View actionCard(String title, String description, boolean primary,
+                            View.OnClickListener listener) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setBackground(rounded(primary ? 0xff153943 : PANEL, 0xff294b59, 18));
+        card.setClickable(true);
+        card.setFocusable(true);
+        TextView heading = label(title, 14, primary ? 0xffdffeff : 0xffe5f0f4, true);
+        TextView detail = label(description, 11, 0xff9db3bd, false);
+        detail.setPadding(0, dp(5), 0, 0);
+        card.addView(heading);
+        card.addView(detail);
+        card.setOnClickListener(listener);
+        return card;
     }
 
     private Button smallButton(String text) {
