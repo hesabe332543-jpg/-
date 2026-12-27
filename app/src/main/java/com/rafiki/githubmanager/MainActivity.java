@@ -28,6 +28,7 @@ public class MainActivity extends Activity {
     private TextView status, repoLabel, loginLabel;
     private EditText clientIdInput, clientSecretInput, patInput;
     private Button uploadButton;
+    private boolean uploadViaPullRequest = true;
     private JSONArray repos = new JSONArray();
     private LinearLayout repoList;
     private static final String REDIRECT_URI = "rafikigithub://oauth";
@@ -133,10 +134,25 @@ public class MainActivity extends Activity {
         uploadButton.setOnClickListener(v -> {
             if (token.isEmpty()) { say("سجل الدخول أولاً."); return; }
             if (selectedRepo.isEmpty()) { say("اختر المستودع الهدف أولاً."); return; }
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            i.setType("*/*"); i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-            i.addCategory(Intent.CATEGORY_OPENABLE);
-            startActivityForResult(i, PICK_FILES);
+            final int[] selectedMode = {0};
+            String[] modes = {
+                "الطريقة الآمنة: فرع جديد + طلب مراجعة (موصى بها)",
+                "رفع مباشر إلى فرع العمل الحالي"
+            };
+            new AlertDialog.Builder(this)
+                .setTitle("كيف تريد رفع الملفات؟")
+                .setSingleChoiceItems(modes, 0, (dialog, which) -> selectedMode[0] = which)
+                .setMessage("الطريقة الآمنة ترفع التعديلات إلى فرع منفصل وتفتح Pull Request لمراجعتها قبل دمجها.")
+                .setPositiveButton("متابعة اختيار الملفات", (dialog, which) -> {
+                    uploadViaPullRequest = selectedMode[0] == 0;
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.setType("*/*");
+                    i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    startActivityForResult(i, PICK_FILES);
+                })
+                .setNegativeButton("إلغاء", null)
+                .show();
         });
 
         addSection(root, "الحالة");
@@ -563,12 +579,31 @@ public class MainActivity extends Activity {
         },"تعذر تحميل المستودعات");
     }
     private JSONArray requestArray(String path,String auth) throws Exception {
-        URL url=new URL(API+path);HttpURLConnection c=(HttpURLConnection)url.openConnection();
-        c.setRequestProperty("User-Agent","Rafiki-GitHub-Android/1.1");c.setRequestProperty("Accept","application/vnd.github+json");c.setRequestProperty("Authorization","Bearer "+auth);
-        c.setConnectTimeout(20000);c.setReadTimeout(30000);int code=c.getResponseCode();
+        return requestArray(path,auth,true);
+    }
+    private JSONArray requestArray(String path,String auth,boolean mayRefresh) throws Exception {
+        URL url=new URL(API+path);
+        HttpURLConnection c=(HttpURLConnection)url.openConnection();
+        c.setRequestProperty("User-Agent","Rafiki-GitHub-Android/1.2");
+        c.setRequestProperty("Accept","application/vnd.github+json");
+        c.setRequestProperty("Authorization","Bearer "+auth);
+        c.setConnectTimeout(20000);
+        c.setReadTimeout(30000);
+        int code=c.getResponseCode();
         InputStream in=code>=200&&code<300?c.getInputStream():c.getErrorStream();
-        StringBuilder sb=new StringBuilder();if(in!=null){BufferedReader r=new BufferedReader(new InputStreamReader(in,StandardCharsets.UTF_8));String l;while((l=r.readLine())!=null)sb.append(l);r.close();}
-        c.disconnect();if(code<200||code>=300)throw new IOException("GitHub HTTP "+code+": "+sb);
+        StringBuilder sb=new StringBuilder();
+        if(in!=null) {
+            BufferedReader reader=new BufferedReader(new InputStreamReader(in,StandardCharsets.UTF_8));
+            String line;
+            while((line=reader.readLine())!=null) sb.append(line);
+            reader.close();
+        }
+        c.disconnect();
+        if(code==401 && mayRefresh && auth!=null && auth.equals(token) && !vault.readRefreshToken().isEmpty()) {
+            refreshOAuthToken();
+            return requestArray(path,token,false);
+        }
+        if(code<200||code>=300) throw new IOException("GitHub HTTP "+code+": "+sb);
         return new JSONArray(sb.toString());
     }
     private void renderRepos() {
@@ -621,11 +656,12 @@ public class MainActivity extends Activity {
         if(uris.isEmpty())return;
         say("تم اختيار "+uris.size()+" ملفاً. جارٍ تجهيزها...");
         final String destination=selectedRepo;
-        new Thread(() -> uploadUris(uris,destination)).start();
+        final boolean createReviewRequest = uploadViaPullRequest;
+        new Thread(() -> uploadUris(uris,destination,createReviewRequest)).start();
     }
 
     private static class UploadFile { String path; byte[] bytes; UploadFile(String p,byte[] b){path=p;bytes=b;} }
-    private void uploadUris(ArrayList<Uri> uris,String destinationRepo) {
+    private void uploadUris(ArrayList<Uri> uris,String destinationRepo,boolean createReviewRequest) {
         try {
             ArrayList<UploadFile> files=new ArrayList<>();long total=0;HashSet<String> usedPaths=new HashSet<>();
             for(Uri uri:uris) {
@@ -653,28 +689,123 @@ public class MainActivity extends Activity {
             final String targetRepo=destinationRepo;
             String[] pair=targetRepo.split("/",2);if(pair.length!=2)throw new IOException("اختر مستودعاً صحيحاً أولاً.");String owner=pair[0],repo=pair[1];
             JSONObject meta=request("GET","/repos/"+owner+"/"+repo,null,token);
-            String branch=meta.optString("default_branch","main");
+            String branch=meta.optString("default_branch","");
             String chosenBranch=getSharedPreferences("project_prefs",MODE_PRIVATE).getString("branch:"+targetRepo,"");
             if(!chosenBranch.isEmpty()) branch=chosenBranch;
-            JSONObject ref=request("GET","/repos/"+owner+"/"+repo+"/git/ref/heads/"+URLEncoder.encode(branch,"UTF-8"),null,token);
-            String parent=ref.getJSONObject("object").getString("sha");
-            JSONObject commit=request("GET","/repos/"+owner+"/"+repo+"/git/commits/"+parent,null,token);
-            String baseTree=commit.getJSONObject("tree").getString("sha");
+            if(branch.isEmpty()) branch="main";
+
+            String parent="";
+            String baseTree="";
+            boolean emptyRepository=false;
+            try {
+                JSONObject ref=request("GET","/repos/"+owner+"/"+repo+"/git/ref/heads/"+URLEncoder.encode(branch,"UTF-8"),null,token);
+                parent=ref.getJSONObject("object").getString("sha");
+                JSONObject parentCommit=request("GET","/repos/"+owner+"/"+repo+"/git/commits/"+parent,null,token);
+                baseTree=parentCommit.getJSONObject("tree").getString("sha");
+            } catch(IOException missingRef) {
+                // A new repository created without README has no branch or commit yet.
+                if(meta.optString("default_branch","").isEmpty()) {
+                    emptyRepository=true;
+                    createReviewRequest=false;
+                } else {
+                    throw missingRef;
+                }
+            }
+
             JSONArray tree=new JSONArray();
             int count=0;
             for(UploadFile f:files) {
-                JSONObject blob=new JSONObject();blob.put("content",Base64.encodeToString(f.bytes,Base64.NO_WRAP));blob.put("encoding","base64");
+                JSONObject blob=new JSONObject();
+                blob.put("content",Base64.encodeToString(f.bytes,Base64.NO_WRAP));
+                blob.put("encoding","base64");
                 JSONObject made=request("POST","/repos/"+owner+"/"+repo+"/git/blobs",blob,token);
-                JSONObject entry=new JSONObject();entry.put("path",f.path);entry.put("mode","100644");entry.put("type","blob");entry.put("sha",made.getString("sha"));tree.put(entry);
-                count++;final int done=count,all=files.size();handler.post(()->say("رفع الملفات إلى GitHub: "+done+" / "+all+"\n"+f.path));
+                JSONObject entry=new JSONObject();
+                entry.put("path",f.path);
+                entry.put("mode","100644");
+                entry.put("type","blob");
+                entry.put("sha",made.getString("sha"));
+                tree.put(entry);
+                count++;
+                final int done=count,all=files.size();
+                handler.post(()->say("رفع الملفات إلى GitHub: "+done+" / "+all+"\n"+f.path));
             }
-            JSONObject tb=new JSONObject();tb.put("base_tree",baseTree);tb.put("tree",tree);
-            JSONObject newTree=request("POST","/repos/"+owner+"/"+repo+"/git/trees",tb,token);
-            JSONObject cb=new JSONObject();cb.put("message","Upload project files with Rafiki Android");cb.put("tree",newTree.getString("sha"));cb.put("parents",new JSONArray().put(parent));
-            JSONObject newCommit=request("POST","/repos/"+owner+"/"+repo+"/git/commits",cb,token);
-            JSONObject patch=new JSONObject();patch.put("sha",newCommit.getString("sha"));patch.put("force",false);
-            request("PATCH","/repos/"+owner+"/"+repo+"/git/refs/heads/"+URLEncoder.encode(branch,"UTF-8"),patch,token);
-            handler.post(()->say("اكتمل الرفع بنجاح! تم رفع "+files.size()+" ملفاً بعد فك ZIP.\nhttps://github.com/"+targetRepo));
+
+            JSONObject treeBody=new JSONObject();
+            if(!baseTree.isEmpty()) treeBody.put("base_tree",baseTree);
+            treeBody.put("tree",tree);
+            JSONObject newTree=request("POST","/repos/"+owner+"/"+repo+"/git/trees",treeBody,token);
+
+            JSONObject commitBody=new JSONObject();
+            commitBody.put("message","رفع ملفات المشروع عبر رفيقي GitHub");
+            commitBody.put("tree",newTree.getString("sha"));
+            if(!parent.isEmpty()) commitBody.put("parents",new JSONArray().put(parent));
+            JSONObject newCommit=request("POST","/repos/"+owner+"/"+repo+"/git/commits",commitBody,token);
+
+            String targetBranch=branch;
+            if(emptyRepository) {
+                JSONObject createRef=new JSONObject();
+                createRef.put("ref","refs/heads/"+branch);
+                createRef.put("sha",newCommit.getString("sha"));
+                request("POST","/repos/"+owner+"/"+repo+"/git/refs",createRef,token);
+                try {
+                    JSONObject defaultBranchUpdate=new JSONObject();
+                    defaultBranchUpdate.put("default_branch",branch);
+                    request("PATCH","/repos/"+owner+"/"+repo,defaultBranchUpdate,token);
+                } catch(Exception ignored) {
+                    // GitHub may set the first branch as default automatically.
+                }
+            } else if(createReviewRequest) {
+                targetBranch="rafiki/upload-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new java.util.Date());
+                JSONObject createRef=new JSONObject();
+                createRef.put("ref","refs/heads/"+targetBranch);
+                createRef.put("sha",newCommit.getString("sha"));
+                request("POST","/repos/"+owner+"/"+repo+"/git/refs",createRef,token);
+            } else {
+                JSONObject patch=new JSONObject();
+                patch.put("sha",newCommit.getString("sha"));
+                patch.put("force",false);
+                request("PATCH","/repos/"+owner+"/"+repo+"/git/refs/heads/"+URLEncoder.encode(branch,"UTF-8"),patch,token);
+            }
+
+            if(createReviewRequest && !emptyRepository) {
+                String compareUrl="https://github.com/"+targetRepo+"/compare/"+branch+"..."+targetBranch;
+                try {
+                    JSONObject pull=new JSONObject();
+                    pull.put("title","رفع ملفات المشروع عبر رفيقي");
+                    pull.put("head",targetBranch);
+                    pull.put("base",branch);
+                    pull.put("body","تم رفع "+files.size()+" ملفاً (بعد فك الضغط إن وُجد) إلى فرع منفصل بواسطة تطبيق رفيقي. راجع التغييرات قبل الدمج.");
+                    JSONObject prResult=request("POST","/repos/"+owner+"/"+repo+"/pulls",pull,token);
+                    String prUrl=prResult.optString("html_url",compareUrl);
+                    handler.post(()->{
+                        say("اكتمل الرفع بأمان: "+files.size()+" ملفاً إلى الفرع "+targetBranch+
+                            "\nتم إنشاء طلب مراجعة قبل دمج التغييرات:\n"+prUrl);
+                        new AlertDialog.Builder(this)
+                            .setTitle("تم الرفع وإنشاء طلب مراجعة")
+                            .setMessage(prUrl)
+                            .setPositiveButton("فتح طلب المراجعة",(d,w)->openUrl(prUrl))
+                            .setNegativeButton("إغلاق",null)
+                            .show();
+                    });
+                } catch(Exception prError) {
+                    handler.post(()->{
+                        say("تم رفع الملفات إلى الفرع "+targetBranch+
+                            "، لكن تعذر إنشاء Pull Request تلقائياً. افتح الرابط للمقارنة:\n"+compareUrl+
+                            "\nالسبب: "+prError.getMessage());
+                        new AlertDialog.Builder(this)
+                            .setTitle("تم الرفع لكن طلب المراجعة لم يُنشأ")
+                            .setMessage(compareUrl+"\n\n"+prError.getMessage())
+                            .setPositiveButton("فتح المقارنة",(d,w)->openUrl(compareUrl))
+                            .setNegativeButton("إغلاق",null)
+                            .show();
+                    });
+                }
+            } else {
+                final String completionMessage=emptyRepository
+                    ? "المستودع كان فارغاً؛ أنشأنا أول commit والفرع "+branch+" ورفعنا "+files.size()+" ملفاً."
+                    : "اكتمل الرفع المباشر إلى الفرع "+branch+" بعدد "+files.size()+" ملفاً.";
+                handler.post(()->say(completionMessage+"\nhttps://github.com/"+targetRepo+"/tree/"+targetBranch));
+            }
         } catch(Exception e) { handler.post(()->say("فشل الرفع: "+e.getMessage())); }
     }
     private byte[] readUri(Uri uri,int max) throws Exception {
@@ -700,8 +831,15 @@ public class MainActivity extends Activity {
         return candidate;
     }
     private String safePath(String raw) {
-        String p=raw.replace('\\','/');while(p.startsWith("/"))p=p.substring(1);
-        ArrayList<String> parts=new ArrayList<>();for(String s:p.split("/")){if(s.isEmpty()||s.equals("."))continue;if(s.equals(".."))return "";parts.add(s);}
-        return android.text.TextUtils.join("/",parts);
+        if(raw==null || raw.indexOf('\0')>=0) return "";
+        String p=raw.replace('\\','/');
+        while(p.startsWith("/")) p=p.substring(1);
+        ArrayList<String> parts=new ArrayList<>();
+        for(String part:p.split("/")) {
+            if(part.isEmpty() || part.equals(".")) continue;
+            if(part.equals("..") || part.equalsIgnoreCase(".git")) return "";
+            parts.add(part);
+        }
+        return parts.isEmpty() ? "" : android.text.TextUtils.join("/",parts);
     }
 }
