@@ -28,6 +28,10 @@ public class MainActivity extends Activity {
     private TextView status, repoLabel, loginLabel;
     private Button uploadButton, resumeUploadButton, discardUploadButton;
     private boolean uploadViaPullRequest = true;
+    private boolean pendingExtractZip = true;
+    private TextView uploadProgressText;
+    private ProgressBar uploadProgressBar;
+    private volatile int lastUploadPercent = 0;
     private String pendingDestinationFolder = "";
     private String managerVerifiedToken = "";
     private volatile boolean managerSessionCheckRunning = false;
@@ -87,78 +91,149 @@ public class MainActivity extends Activity {
     }
 
     private void buildUi() {
-        getWindow().setStatusBarColor(Color.rgb(12,18,24));
-        getWindow().setNavigationBarColor(Color.rgb(12,18,24));
+        getWindow().setStatusBarColor(0xff0c1218);
+        getWindow().setNavigationBarColor(0xff0c1218);
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        root.setPadding(dp(18), dp(20), dp(18), dp(28));
-        root.setBackgroundColor(Color.rgb(12,18,24));
+        root.setPadding(dp(16), dp(16), dp(16), dp(26));
+        root.setBackgroundColor(0xff0c1218);
         scroll.addView(root);
         setContentView(scroll);
 
-        TextView title = text("رفيقي GitHub", 25, Color.rgb(102,240,255), true);
-        title.setGravity(Gravity.CENTER);
-        root.addView(title);
-        TextView subtitle = text("تطبيق Android لإدارة المستودعات ورفع ملفات ZIP", 14, 0xffa9bdc8, false);
-        subtitle.setGravity(Gravity.CENTER);
-        root.addView(subtitle);
+        LinearLayout hero = screenCard(root, 0xff123541);
+        TextView brand = text("رفيقي", 28, 0xffe9feff, true);
+        brand.setGravity(Gravity.RIGHT);
+        hero.addView(brand);
+        hero.addView(text("إدارة مستودعات GitHub ورفع ملفاتك من الهاتف", 13, 0xffb9dce1, false));
+        TextView version = text("مدير مشاريع خفيف • Android 9+", 11, 0xff91bdc5, false);
+        version.setPadding(0, dp(5), 0, 0);
+        hero.addView(version);
 
-        addSection(root, "١) الحساب والإعدادات");
-        loginLabel = text(token.isEmpty()
-            ? "غير متصل — أضف مفتاح GitHub من الإعدادات"
-            : "توجد جلسة محفوظة — جارٍ التحقق من الحساب", 14, 0xffa9bdc8, false);
-        root.addView(loginLabel);
-        Button settings = button("⚙ إعدادات الحساب ومفتاح GitHub", true);
-        root.addView(settings);
+        LinearLayout account = screenCard(root, 0xff14232d);
+        addCardHeading(account, "الحساب");
+        loginLabel = text(token.isEmpty() ? "غير متصل — أضف مفتاح GitHub من الإعدادات" :
+            "جلسة محفوظة — جارٍ التحقق من الحساب", 13, 0xffc4d7de, false);
+        account.addView(loginLabel);
+        Button settings = screenButton("⚙ إعدادات الحساب والمفتاح", false);
+        account.addView(settings);
         settings.setOnClickListener(v -> openSettings());
-        TextView accountHelp = text("إدارة مفاتيح الاتصال وتسجيل الدخول أصبحت في صفحة إعدادات مستقلة، بعيداً عن شاشة العمل.", 12, 0xff91aab5, false);
-        accountHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
-        root.addView(accountHelp);
 
-        addSection(root, "٢) إنشاء مستودع جديد");
-        TextView createHelp = text("أنشئ مستودعاً عاماً أو خاصاً، وحدد الوصف والرابط والفرع وملفات README و.gitignore والترخيص والميزات.", 12, 0xff91aab5, false);
-        root.addView(createHelp);
-        Button create = button("إعداد المستودع وإنشاؤه", true);
-        root.addView(create);
+        LinearLayout project = screenCard(root, 0xff14232d);
+        addCardHeading(project, "المستودع والعمل");
+        repoLabel = text(selectedRepo.isEmpty() ? "لم يتم اختيار مستودع" : "المستودع المحدد: " + selectedRepo,
+            14, 0xffbceaf0, true);
+        project.addView(repoLabel);
+        repoList = new LinearLayout(this);
+        repoList.setOrientation(LinearLayout.VERTICAL);
+        project.addView(repoList);
+        addButtonPair(project, "تحديث القائمة", v -> loadRepos(), "اختيار مستودع", v -> chooseRepo());
+        addButtonPair(project, "فتح المستودع", v -> openSelectedRepo(), "نسخ الرابط", v -> copySelectedRepo());
+        Button create = screenButton("＋ إنشاء مستودع جديد", false);
+        project.addView(create);
         create.setOnClickListener(v -> showCreateRepoDialog());
 
-        addSection(root, "٣) المستودعات والرفع");
-        repoLabel = text("لم يتم اختيار مستودع", 14, 0xffa9bdc8, false);
-        root.addView(repoLabel);
-        Button refresh = button("تحديث مستودعاتي", false); root.addView(refresh);
-        refresh.setOnClickListener(v -> loadRepos());
-        repoList = new LinearLayout(this); repoList.setOrientation(LinearLayout.VERTICAL); root.addView(repoList);
-        Button choose = button("اختيار مستودع من القائمة", false); root.addView(choose);
-        choose.setOnClickListener(v -> chooseRepo());
-        Button openRepo = button("فتح المستودع المحدد في GitHub", false); root.addView(openRepo);
-        openRepo.setOnClickListener(v -> openSelectedRepo());
-        Button copyRepo = button("نسخ رابط المستودع المحدد", false); root.addView(copyRepo);
-        copyRepo.setOnClickListener(v -> copySelectedRepo());
-        uploadButton = button("اختيار عدة ملفات أو ZIP للرفع دفعة واحدة", true);
-        root.addView(uploadButton);
+        LinearLayout upload = screenCard(root, 0xff162a34);
+        addCardHeading(upload, "رفع الملفات");
+        upload.addView(text("اختر ملفات متعددة أو ملف ZIP. سيحفظ التطبيق التقدم محلياً كي تتمكن من الاستكمال بعد انقطاع الاتصال.",
+            12, 0xffa9bdc8, false));
+        uploadButton = screenButton("＋ اختيار ملفات للرفع", true);
+        upload.addView(uploadButton);
         uploadButton.setOnClickListener(v -> showUploadSetupDialog());
 
-        resumeUploadButton = button("استكمال الرفع المعلق", false);
-        root.addView(resumeUploadButton);
+        uploadProgressText = text("جاهز لرفع الملفات", 12, 0xffc8dce2, true);
+        uploadProgressText.setPadding(0, dp(12), 0, dp(5));
+        upload.addView(uploadProgressText);
+        uploadProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        uploadProgressBar.setMax(100);
+        uploadProgressBar.setProgress(0);
+        uploadProgressBar.setIndeterminate(false);
+        uploadProgressBar.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff36c7d4));
+        uploadProgressBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff30434d));
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-1, dp(9));
+        progressParams.setMargins(0, dp(3), 0, dp(8));
+        upload.addView(uploadProgressBar, progressParams);
+
+        resumeUploadButton = screenButton("استكمال الرفع المحفوظ", false);
+        upload.addView(resumeUploadButton);
         resumeUploadButton.setOnClickListener(v -> resumePendingUpload());
-
-        discardUploadButton = button("إلغاء الرفع المعلق وحذف ملفاته المؤقتة", false);
-        root.addView(discardUploadButton);
+        discardUploadButton = screenButton("إلغاء الرفع وحذف الملفات المؤقتة", false);
+        upload.addView(discardUploadButton);
         discardUploadButton.setOnClickListener(v -> confirmDiscardPendingUpload());
+        upload.addView(text("حدود الحماية: 25 MB لكل ملف مصدر، و70 MB بعد فك ZIP، و300 ملف كحد أقصى. يمكنك رفع ZIP كما هو دون فكّه.",
+            11, 0xff91aab5, false));
 
-        TextView uploadHelp = text("يمكنك تحديد 4 ملفات أو أكثر من شاشة ملفات الهاتف في عملية اختيار واحدة: اضغط مطولاً على أول ملف ثم حدّد بقية الملفات واضغط فتح. تُرفع كلها كدفعة واحدة داخل مجلد مستقل وبالتزامن مع حفظ تقدم كل ملف للاستكمال بعد انقطاع الإنترنت.", 12, 0xff91aab5, false);
-        uploadHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
-        root.addView(uploadHelp);
+        LinearLayout stateCard = screenCard(root, 0xff14232d);
+        addCardHeading(stateCard, "حالة التطبيق");
+        status = text("جاهز. سجّل الدخول ثم اختر مستودعاً.", 13, 0xffc4d7de, false);
+        stateCard.addView(status);
+        TextView note = text("الأمان: تُحفظ جلسة GitHub مشفرة باستخدام Android Keystore. لا تشارك مفتاحك مع أي شخص. يحتاج التطبيق اتصال إنترنت للوصول إلى GitHub.",
+            11, 0xff8197a3, false);
+        note.setPadding(dp(3), dp(3), dp(3), 0);
+        root.addView(note);
+    }
 
-        addSection(root, "الحالة");
-        status = text("جاهز. سجّل الدخول للبدء.", 14, 0xffa9bdc8, false);
-        status.setPadding(dp(12),dp(12),dp(12),dp(12));
-        status.setBackgroundColor(0xff14232d);
-        root.addView(status);
-        TextView note = text("الأمان: جلسة OAuth أو المفتاح تُحفظ مشفرة باستخدام Android Keystore. لا تشارك صلاحية حسابك أو مفتاحك. يتطلب التطبيق Android 9 أو أحدث واتصال إنترنت.", 12, 0xff829aa6, false);
-        note.setPadding(0,dp(18),0,0); root.addView(note);
+    private LinearLayout screenCard(LinearLayout root, int color) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        card.setPadding(dp(14), dp(13), dp(14), dp(13));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(17));
+        card.setBackground(bg);
+        card.setElevation(dp(2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, 0, 0, dp(12));
+        root.addView(card, lp);
+        return card;
+    }
+
+    private void addCardHeading(LinearLayout card, String title) {
+        TextView heading = text(title, 17, 0xff66e7f2, true);
+        heading.setPadding(0, 0, 0, dp(7));
+        card.addView(heading);
+    }
+
+    private Button screenButton(String title, boolean primary) {
+        Button b = new Button(this);
+        b.setText(title);
+        b.setTextSize(13);
+        b.setAllCaps(false);
+        b.setMinHeight(dp(46));
+        b.setTextColor(primary ? 0xffe8fcff : 0xffd9e8ed);
+        b.setPadding(dp(8), dp(4), dp(8), dp(4));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(primary ? 0xff12616b : 0xff263a45);
+        bg.setCornerRadius(dp(12));
+        b.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48));
+        lp.setMargins(0, dp(4), 0, dp(4));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void addButtonPair(LinearLayout parent, String first, View.OnClickListener firstAction,
+                               String second, View.OnClickListener secondAction) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+        rowParams.setMargins(0, dp(3), 0, dp(3));
+        parent.addView(row, rowParams);
+        Button a = screenButton(first, false);
+        Button b = screenButton(second, false);
+        a.setOnClickListener(firstAction);
+        b.setOnClickListener(secondAction);
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(46), 1);
+        half.setMargins(0, 0, dp(5), 0);
+        row.addView(a, half);
+        LinearLayout.LayoutParams otherHalf = new LinearLayout.LayoutParams(0, dp(46), 1);
+        otherHalf.setMargins(dp(5), 0, 0, 0);
+        row.addView(b, otherHalf);
     }
 
     private void addSection(LinearLayout root, String s) {
@@ -641,7 +716,14 @@ public class MainActivity extends Activity {
         modes.addView(directMode);
         form.addView(modes);
 
-        form.addView(text("يمكن اختيار عدة ملفات معاً: اضغط مطولاً على أول ملف في شاشة الهاتف ثم علّم بقية الملفات (4 أو أكثر) واضغط فتح. سترفع الملفات كلها في عملية واحدة داخل هذا المجلد. الملف الفردي يبقى باسمه، وملفات ZIP تُفك داخل مجلدات فرعية بأسمائها.", 12, 0xff91aab5, false));
+        CheckBox extractZipCheck = new CheckBox(this);
+        extractZipCheck.setText("فك محتويات ZIP داخل مجلدات فرعية (أزل العلامة لرفع ZIP كما هو)");
+        extractZipCheck.setTextColor(0xffdcebf0);
+        extractZipCheck.setButtonTintList(android.content.res.ColorStateList.valueOf(0xff36c7d4));
+        extractZipCheck.setChecked(true);
+        form.addView(extractZipCheck);
+
+        form.addView(text("عند فك ZIP يُحسب الحجم بعد فك الضغط، وليس حجم الملف المضغوط فقط. إذا كان أرشيف 4 MB يحتوي على أكثر من 70 MB بعد الفك، أزل العلامة لرفعه كملف ZIP واحد.", 12, 0xff91aab5, false));
 
         new AlertDialog.Builder(this)
             .setTitle("إعداد عملية الرفع")
@@ -656,6 +738,7 @@ public class MainActivity extends Activity {
                 }
                 pendingDestinationFolder = safeFolder;
                 uploadViaPullRequest = safeMode.isChecked();
+                pendingExtractZip = extractZipCheck.isChecked();
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.setType("*/*");
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
@@ -743,6 +826,25 @@ public class MainActivity extends Activity {
         handler.post(this::updatePendingUploadButtons);
     }
 
+    private void updateUploadProgress(int percent, String message, boolean indeterminate) {
+        final int safe = Math.max(0, Math.min(100, percent));
+        if (!indeterminate) lastUploadPercent = Math.max(lastUploadPercent, safe);
+        Runnable update = () -> {
+            if (uploadProgressText != null) uploadProgressText.setText(message);
+            if (uploadProgressBar != null) {
+                uploadProgressBar.setVisibility(View.VISIBLE);
+                uploadProgressBar.setIndeterminate(indeterminate);
+                if (!indeterminate) uploadProgressBar.setProgress(safe);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) update.run();
+        else handler.post(update);
+    }
+
+    private String megabytes(long bytes) {
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
     private void updatePendingUploadButtons() {
         if(resumeUploadButton==null || discardUploadButton==null) return;
         JSONObject state = readPendingUpload();
@@ -754,10 +856,19 @@ public class MainActivity extends Activity {
         discardUploadButton.setEnabled(pending && !running);
         if(pending) {
             JSONObject done = state.optJSONObject("uploaded_blobs");
-            resumeUploadButton.setText(running
-                ? "الرفع جارٍ الآن…"
-                : "استكمال الرفع المعلق (" + (done==null?0:done.length()) +
-                    " ملفاً مكتملاً) — " + state.optString("folder","uploads"));
+            int completed = done==null ? 0 : done.length();
+            resumeUploadButton.setText(running ? "الرفع جارٍ الآن…" :
+                "استكمال الرفع المحفوظ (" + completed + " ملف مكتمل)");
+            if (!running && uploadProgressText != null && lastUploadPercent == 0) {
+                uploadProgressText.setText("عملية محفوظة — " + completed +
+                    " ملفاً رُفع إلى GitHub. اضغط استكمال للمتابعة.");
+            }
+        } else if (uploadProgressText != null && !uploadRunning.get()) {
+            uploadProgressText.setText("جاهز لرفع الملفات");
+            if (uploadProgressBar != null) {
+                uploadProgressBar.setIndeterminate(false);
+                uploadProgressBar.setProgress(0);
+            }
         }
     }
 
@@ -789,6 +900,7 @@ public class MainActivity extends Activity {
             state.put("repo",destinationRepo);
             state.put("folder",folder);
             state.put("review",review);
+            state.put("extract_zip",pendingExtractZip);
             state.put("phase","staging");
             state.put("sources",new JSONArray());
             state.put("uploaded_blobs",new JSONObject());
@@ -829,7 +941,9 @@ public class MainActivity extends Activity {
             return;
         }
         updatePendingUploadButtons();
-        say("جارٍ استكمال تجهيز الملفات والتحقق من نقطة التوقف…");
+        lastUploadPercent = 0;
+        updateUploadProgress(2, "بدء تجهيز الملفات والتحقق من نقطة التوقف…", true);
+        say("جارٍ تجهيز الملفات والتحقق من نقطة التوقف…");
         new Thread(() -> {
             try {
                 uploadUris(null, state.getString("repo"), state.optBoolean("review",true), state.getString("folder"), state);
@@ -838,8 +952,10 @@ public class MainActivity extends Activity {
                 String detail = e.getMessage()==null ? "سبب غير معروف" : e.getMessage();
                 handler.post(() -> {
                     updatePendingUploadButtons();
+                    updateUploadProgress(lastUploadPercent, "توقف الرفع عند " + lastUploadPercent +
+                        "% — التقدم محفوظ. السبب: " + detail, false);
                     say("توقف الرفع مع الاحتفاظ بالتقدم والملفات المؤقتة. السبب: " + detail +
-                        "\nاضغط «استكمال الرفع المعلق» بعد عودة الإنترنت أو تجديد الاتصال.");
+                        "\nيمكنك استكمال الرفع بعد معالجة السبب.");
                 });
             } finally {
                 uploadRunning.set(false);                handler.post(this::updatePendingUploadButtons);
@@ -898,6 +1014,7 @@ public class MainActivity extends Activity {
     }
 
     private void completePendingUpload(JSONObject state, String message, String url) {
+        updateUploadProgress(100, "اكتمل الرفع بنجاح — 100%", false);
         releaseSourcePermissions(state);
         try { deleteRecursively(uploadSessionDirectory(state)); } catch(Exception ignored) {}
         uploadPreferences().edit().remove(UPLOAD_KEY).commit();
@@ -919,9 +1036,12 @@ public class MainActivity extends Activity {
         JSONArray sources = state.getJSONArray("sources");
         File sessionDir = uploadSessionDirectory(state);
         long total = 0;
+        updateUploadProgress(3, "تجهيز الملفات المصدرية (0 من " + sources.length() + ")", false);
         for(int i=0;i<sources.length();i++) {
             JSONObject source = sources.getJSONObject(i);
             String localName = source.getString("local_name");
+            updateUploadProgress(3 + (int)(15.0 * i / Math.max(1, sources.length())),
+                "تجهيز الملف " + (i+1) + " من " + sources.length() + ": " + source.optString("name","ملف"), false);
             File destination = new File(sessionDir,localName);
             if(destination.exists() && destination.isFile() && !source.optBoolean("staged",false)) {
                 // The app may have closed after the atomic rename but before saving the flag.
@@ -955,6 +1075,8 @@ public class MainActivity extends Activity {
                 source.put("staged",true);
                 source.put("size",fileSize);
                 savePendingUpload(state);
+                updateUploadProgress(3 + (int)(15.0 * (i+1) / Math.max(1, sources.length())),
+                    "اكتمل تجهيز " + (i+1) + " من " + sources.length() + " ملفات", false);
             } catch(Exception e) {
                 temporary.delete();
                 throw new IOException("تعذر حفظ الملف المصدر "+source.optString("name")+" للاستكمال: "+e.getMessage());
@@ -962,6 +1084,7 @@ public class MainActivity extends Activity {
         }
         state.put("phase","staged");
         savePendingUpload(state);
+        updateUploadProgress(20, "اكتمل تجهيز الملفات — فحص محتويات ZIP…", true);
     }
     private static class UploadFile { String path; byte[] bytes; UploadFile(String p,byte[] b){path=p;bytes=b;} }
     private void uploadUris(ArrayList<Uri> unusedUris, String destinationRepo,
@@ -1019,22 +1142,31 @@ public class MainActivity extends Activity {
         JSONObject uploaded = state.optJSONObject("uploaded_blobs");
         if(uploaded==null) uploaded = new JSONObject();
         int done = uploaded.length();
+        long totalBytes = 0, completedBytes = 0;
+        for (UploadFile file : files) totalBytes += file.bytes.length;
+        for (UploadFile file : files) {
+            if (!uploaded.optString(file.path,"").isEmpty()) completedBytes += file.bytes.length;
+        }
+        updateUploadProgress(35 + (int)(55.0 * completedBytes / Math.max(1L,totalBytes)),
+            "الرفع إلى GitHub: " + done + " من " + files.size() + " ملفات", false);
         for(UploadFile file:files) {
             if(!uploaded.optString(file.path,"").isEmpty()) continue;
-            JSONObject blob = new JSONObject();
-            blob.put("content",Base64.encodeToString(file.bytes,Base64.NO_WRAP));
-            blob.put("encoding","base64");
-            JSONObject created = requestWithRetry("POST",
-                "/repos/"+owner+"/"+repoName+"/git/blobs",blob);
+            JSONObject created = postBlobWithProgress(owner, repoName, file, completedBytes, totalBytes);
             uploaded.put(file.path,created.getString("sha"));
             state.put("uploaded_blobs",uploaded);
             savePendingUpload(state);
             done++;
-            final int current = done, total = files.size();
-            handler.post(() -> say("رفع الملفات داخل "+folder+" — "+current+" من "+total+
-                "\nتم حفظ تقدم كل ملف. يمكن استكمال الباقي بعد عودة الإنترنت."));
+            completedBytes += file.bytes.length;
+            int percent = 35 + (int)(55.0 * completedBytes / Math.max(1L,totalBytes));
+            updateUploadProgress(percent, "تم رفع " + done + " من " + files.size() +
+                " ملفات إلى GitHub — " + percent + "%", false);
+            final int completedCount = done;
+            final int fileCount = files.size();
+            handler.post(() -> say("رفع الملفات داخل "+folder+" — "+completedCount+" من "+fileCount+
+                "\nتقدم الرفع محفوظ تلقائياً ويمكن استكماله."));
         }
 
+        updateUploadProgress(92, "اكتمل إرسال الملفات — إنشاء سجل التغيير…", false);
         String commitSha = state.optString("commit_sha","");
         if(commitSha.isEmpty()) {
             JSONArray tree = new JSONArray();
@@ -1081,6 +1213,7 @@ public class MainActivity extends Activity {
         }
         state.put("phase","branch_ready");
         savePendingUpload(state);
+        updateUploadProgress(98, "الملفات وصلت إلى GitHub — إنهاء طلب المراجعة…", false);
 
         if(review) {
             String pullUrl = state.optString("pull_request_url","");
@@ -1114,6 +1247,7 @@ public class MainActivity extends Activity {
     }
  
     private ArrayList<UploadFile> prepareStagedUploadFiles(JSONObject state) throws Exception {
+        updateUploadProgress(20, "فحص الملفات وتجهيز المحتويات…", true);
         ArrayList<UploadFile> files = new ArrayList<>();
         HashSet<String> usedPaths = new HashSet<>();
         long total = 0;
@@ -1131,7 +1265,7 @@ public class MainActivity extends Activity {
             if(safeName.contains("/")) safeName = safeName.substring(safeName.lastIndexOf('/')+1);
             if(safeName.isEmpty()) safeName = "upload.bin";
 
-            if(originalName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            if(originalName.toLowerCase(Locale.ROOT).endsWith(".zip") && state.optBoolean("extract_zip",true)) {
                 String archiveFolder = safeName.replaceAll("(?i)\\.zip$","")
                     .replaceAll("[^A-Za-z0-9._-]","_");
                 if(archiveFolder.isEmpty() || archiveFolder.equalsIgnoreCase(".git")) archiveFolder = "archive";
@@ -1153,8 +1287,12 @@ public class MainActivity extends Activity {
                         byte[] content = bytes.toByteArray();
                         total += content.length;
                         files.add(new UploadFile(targetPath,content));
-                        if(files.size()>300 || total>70L*1024*1024)
-                            throw new IOException("تجاوزت الحزمة الحد: 300 ملف أو 70 MB بعد فك الضغط.");
+                        if(files.size()>300)
+                            throw new IOException("الأرشيف «"+originalName+"» يحتوي على أكثر من 300 ملف بعد فك الضغط. اختر رفع ZIP كما هو أو قسّم الأرشيف.");
+                        if(total>70L*1024*1024)
+                            throw new IOException("محتويات «"+originalName+"» بعد فك الضغط تجاوزت 70 MB (وصلت إلى "+
+                                megabytes(total)+"). حجم ZIP المضغوط هو "+megabytes(sourceFile.length())+
+                                ". اختر «رفع ZIP كما هو» أو قسّم محتوياته.");
                     }
                 }
             } else {
@@ -1172,7 +1310,91 @@ public class MainActivity extends Activity {
                     throw new IOException("تجاوزت الحزمة الحد: 300 ملف أو 70 MB.");
             }
         }
+        updateUploadProgress(35, "اكتمل فحص وتجهيز " + files.size() + " ملفاً — بدء الرفع إلى GitHub", false);
         return files;
+    }
+
+    private JSONObject postBlobWithProgress(String owner, String repo, UploadFile file,
+                                             long completedBytes, long totalBytes) throws Exception {
+        JSONObject blob = new JSONObject();
+        blob.put("content", Base64.encodeToString(file.bytes, Base64.NO_WRAP));
+        blob.put("encoding", "base64");
+        byte[] payload = blob.toString().getBytes(StandardCharsets.UTF_8);
+        String path = "/repos/" + owner + "/" + repo + "/git/blobs";
+        Exception last = null;
+
+        for (int attempt = 0; attempt < 3; attempt++) {
+            HttpURLConnection connection = null;
+            try {
+                URL url = new URL(API + path);
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setRequestMethod("POST");
+                connection.setDoOutput(true);
+                connection.setConnectTimeout(30000);
+                connection.setReadTimeout(60000);
+                connection.setUseCaches(false);
+                connection.setFixedLengthStreamingMode(payload.length);
+                connection.setRequestProperty("User-Agent", "Rafiki-GitHub-Android/1.7.0");
+                connection.setRequestProperty("Accept", "application/vnd.github+json");
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+                connection.setRequestProperty("Authorization", "Bearer " + token);
+                int sent = 0, lastReported = 0;
+                try (OutputStream output = connection.getOutputStream()) {
+                    while (sent < payload.length) {
+                        int count = Math.min(32768, payload.length - sent);
+                        output.write(payload, sent, count);
+                        sent += count;
+                        if (sent - lastReported >= 65536 || sent == payload.length) {
+                            lastReported = sent;
+                            double fraction = sent / (double)Math.max(1, payload.length);
+                            long effective = completedBytes + (long)(file.bytes.length * fraction);
+                            int percent = 35 + (int)(55.0 * effective / Math.max(1L, totalBytes));
+                            String name = file.path.substring(file.path.lastIndexOf('/') + 1);
+                            updateUploadProgress(percent, "جارٍ إرسال " + name + " — " + percent + "%", false);
+                        }
+                    }
+                    output.flush();
+                }
+                int code = connection.getResponseCode();
+                InputStream response = code >= 200 && code < 300
+                    ? connection.getInputStream() : connection.getErrorStream();
+                StringBuilder bodyText = new StringBuilder();
+                if (response != null) {
+                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(response, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) bodyText.append(line);
+                    }
+                }
+                JSONObject result;
+                try { result = new JSONObject(bodyText.toString()); }
+                catch (Exception ignored) { result = new JSONObject(); }
+                if (code >= 200 && code < 300) return result;
+                if (code == 401 && !vault.readRefreshToken().isEmpty() && attempt < 2) {
+                    refreshOAuthToken();
+                    continue;
+                }
+                String message = result.optString("message", "GitHub HTTP " + code);
+                if (code == 400 || code == 401 || code == 403 || code == 404 || code == 409 || code == 422)
+                    throw new IOException(message + " (HTTP " + code + ")");
+                throw new IOException(message + " (HTTP " + code + ")");
+            } catch (Exception e) {
+                last = e;
+                String message = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
+                boolean permanent = message.contains("http 400") || message.contains("http 401") ||
+                    message.contains("http 403") || message.contains("http 404") ||
+                    message.contains("http 409") || message.contains("http 422");
+                if (permanent || attempt == 2) throw e;
+                try { Thread.sleep(900L * (attempt + 1)); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("توقف إرسال الملف.");
+                }
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        }
+        throw last == null ? new IOException("تعذر إرسال الملف إلى GitHub.") : last;
     }
 
     private JSONObject requestWithRetry(String method, String path, JSONObject body) throws Exception {
