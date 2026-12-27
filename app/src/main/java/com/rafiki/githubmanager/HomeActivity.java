@@ -326,13 +326,35 @@ public class HomeActivity extends Activity {
             try {
                 work.run();
             } catch (Exception e) {
-                String message = errorPrefix + ": " + e.getMessage();
+                String message = friendlyError(errorPrefix, e);
                 handler.post(() -> {
                     setStatus(message);
                     toast(message);
                 });
             }
         }).start();
+    }
+
+    private String friendlyError(String prefix, Exception error) {
+        String detail = error.getMessage() == null ? "" : error.getMessage();
+        String lower = detail.toLowerCase(Locale.ROOT);
+        if (lower.contains("http 401") || lower.contains("bad credentials")) {
+            return prefix + ": انتهت صلاحية الاتصال أو أن المفتاح غير صحيح. أعد تسجيل الدخول أو حدّث PAT.";
+        }
+        if (lower.contains("http 403") || lower.contains("resource not accessible by integration") ||
+            lower.contains("must have admin rights")) {
+            if (lower.contains("rate limit")) {
+                return prefix + ": وصل الحساب إلى حد طلبات GitHub المؤقت. جرّب لاحقاً.";
+            }
+            return prefix + ": صلاحية GitHub المطلوبة غير متاحة لهذا المستودع. راجع Permissions للمفتاح أو صلاحيات حسابك. التفاصيل: " + detail;
+        }
+        if (lower.contains("http 404")) {
+            return prefix + ": لم يعثر GitHub على العنصر، أو لا يملك الاتصال صلاحية رؤيته. التفاصيل: " + detail;
+        }
+        if (lower.contains("http 409") || lower.contains("http 422")) {
+            return prefix + ": تعارض في البيانات أو الفرع أو الملف. حدّث بيانات المشروع ثم أعد المحاولة. التفاصيل: " + detail;
+        }
+        return prefix + (detail.isEmpty() ? "" : ": " + detail);
     }
 
     private JSONObject request(String method, String path, JSONObject body) throws Exception {
