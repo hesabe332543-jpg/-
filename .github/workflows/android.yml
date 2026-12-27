@@ -9,6 +9,7 @@ on:
       - "gradle.properties"
       - ".github/workflows/android.yml"
   pull_request:
+    types: [ready_for_review]
     branches: ["main"]
     paths:
       - "app/**"
