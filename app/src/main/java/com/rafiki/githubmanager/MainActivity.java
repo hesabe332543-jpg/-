@@ -328,9 +328,22 @@ public class MainActivity extends Activity {
         branch.setTextDirection(View.TEXT_DIRECTION_LTR);
         form.addView(branch);
 
-        CheckBox privateRepo = dialogCheck("مستودع خاص — لا يراه الآخرون إلا بإذن");
-        privateRepo.setChecked(false);
-        form.addView(privateRepo);
+        TextView visibilityLabel = text("من يمكنه رؤية المستودع؟", 13, 0xffdcebf0, false);
+        visibilityLabel.setPadding(0, dp(8), 0, 0);
+        form.addView(visibilityLabel);
+        RadioGroup visibility = new RadioGroup(this);
+        visibility.setOrientation(RadioGroup.HORIZONTAL);
+        visibility.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        RadioButton publicRepo = new RadioButton(this);
+        publicRepo.setText("عام — يمكن للجميع رؤيته");
+        publicRepo.setTextColor(0xffdcebf0);
+        publicRepo.setChecked(true);
+        RadioButton privateRepo = new RadioButton(this);
+        privateRepo.setText("خاص — لك ولمن تسمح له فقط");
+        privateRepo.setTextColor(0xffdcebf0);
+        visibility.addView(publicRepo);
+        visibility.addView(privateRepo);
+        form.addView(visibility);
 
         CheckBox initialize = dialogCheck("إنشاء README تلقائياً لبدء المستودع");
         initialize.setChecked(true);
