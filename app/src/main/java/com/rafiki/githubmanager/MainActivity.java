@@ -863,7 +863,7 @@ public class MainActivity extends Activity {
                 uploadProgressText.setText("عملية محفوظة — " + completed +
                     " ملفاً رُفع إلى GitHub. اضغط استكمال للمتابعة.");
             }
-        } else if (uploadProgressText != null && !uploadRunning.get()) {
+        } else if (uploadProgressText != null && !uploadRunning.get() && lastUploadPercent < 100) {
             uploadProgressText.setText("جاهز لرفع الملفات");
             if (uploadProgressBar != null) {
                 uploadProgressBar.setIndeterminate(false);
@@ -1279,10 +1279,15 @@ public class MainActivity extends Activity {
                         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                         byte[] buffer = new byte[8192];
                         int n;
+                        long lastEntryProgress = 0;
                         while((n=zip.read(buffer))>0) {
                             bytes.write(buffer,0,n);
+                            if(bytes.size()-lastEntryProgress>=512L*1024 || bytes.size()==20L*1024*1024) {
+                                lastEntryProgress = bytes.size();
+                                updateUploadProgress(20, "فحص «"+originalName+"» — "+megabytes(total+bytes.size())+" بعد الفك", true);
+                            }
                             if(bytes.size()>20L*1024*1024)
-                                throw new IOException("ملف داخل ZIP أكبر من 20 MB: "+relative);
+                                throw new IOException("الملف «"+relative+"» داخل ZIP تجاوز 20 MB بعد الفك. يمكنك رفع ZIP كما هو أو تقسيم الأرشيف.");
                         }
                         byte[] content = bytes.toByteArray();
                         total += content.length;
