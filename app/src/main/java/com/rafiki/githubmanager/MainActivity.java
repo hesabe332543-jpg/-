@@ -529,8 +529,7 @@ public class MainActivity extends Activity {
                     updateDefault.put("default_branch", defaultBranch);
                     request("PATCH", "/repos/" + fullName, updateDefault, auth);
                 } catch (Exception branchError) {
-                    branchNote = "
-لكن تعذر تعيين الفرع " + defaultBranch +
+                    branchNote = "\nلكن تعذر تعيين الفرع " + defaultBranch +
                         " تلقائياً. الفرع الافتراضي الحالي: " + createdDefaultBranch +
                         ". التفاصيل: " + branchError.getMessage();
                 }
