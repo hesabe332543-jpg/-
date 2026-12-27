@@ -5,11 +5,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.rafiki.githubmanager'
+        applicationId 'com.rafiki.githubmanager.beta'
         minSdk 28
         targetSdk 35
-        versionCode 8
-        versionName '1.7.0'
+        versionCode 9
+        versionName '1.7.0-beta.2'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
