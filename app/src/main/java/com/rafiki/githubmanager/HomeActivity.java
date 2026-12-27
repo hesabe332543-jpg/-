@@ -34,6 +34,8 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.HashMap;
+import java.util.Map;
 
 public class HomeActivity extends Activity {
     private static final String API = "https://api.github.com";
@@ -391,6 +393,10 @@ public class HomeActivity extends Activity {
     }
 
     private JSONObject request(String method, String path, JSONObject body) throws Exception {
+        return request(method, path, body, true);
+    }
+
+    private JSONObject request(String method, String path, JSONObject body, boolean mayRefresh) throws Exception {
         URL url = new URL(path.startsWith("https://") ? path : API + path);
         HttpURLConnection c = (HttpURLConnection) url.openConnection();
         c.setRequestMethod(method);
@@ -425,9 +431,68 @@ public class HomeActivity extends Activity {
         } catch (Exception ignored) {
             json = new JSONObject();
         }
+        if (code == 401 && mayRefresh && !vault.readRefreshToken().isEmpty()) {
+            refreshOAuthToken();
+            return request(method, path, body, false);
+        }
         if (code < 200 || code >= 300) {
             String message = json.optString("message", "HTTP " + code);
             throw new IOException(message + " (HTTP " + code + ")");
+        }
+        return json;
+    }
+
+    private synchronized void refreshOAuthToken() throws Exception {
+        String refresh = vault.readRefreshToken();
+        if (refresh.isEmpty()) throw new IOException("انتهت جلسة GitHub. سجّل الدخول مجدداً.");
+        Map<String, String> params = new HashMap<>();
+        params.put("client_id", vault.readClientId());
+        params.put("client_secret", vault.readClientSecret());
+        params.put("grant_type", "refresh_token");
+        params.put("refresh_token", refresh);
+        JSONObject result = formPost("https://github.com/login/oauth/access_token", params);
+        String access = result.optString("access_token", "");
+        if (access.isEmpty()) throw new IOException(result.optString("error_description", "تعذر تجديد جلسة GitHub."));
+        vault.save(access);
+        token = access;
+        String nextRefresh = result.optString("refresh_token", refresh);
+        if (!nextRefresh.isEmpty()) vault.saveRefreshToken(nextRefresh);
+        long seconds = result.optLong("expires_in", 0);
+        vault.saveExpiresAt(seconds > 0 ? System.currentTimeMillis() + seconds * 1000L : 0L);
+    }
+
+    private JSONObject formPost(String urlText, Map<String, String> params) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(urlText).openConnection();
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setConnectTimeout(20000);
+        c.setReadTimeout(25000);
+        c.setRequestProperty("User-Agent", "Rafiki-GitHub-Android/2.1");
+        c.setRequestProperty("Accept", "application/json");
+        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8");
+        StringBuilder encoded = new StringBuilder();
+        for (Map.Entry<String, String> entry : params.entrySet()) {
+            if (encoded.length() > 0) encoded.append("&");
+            encoded.append(URLEncoder.encode(entry.getKey(), "UTF-8"))
+                .append("=")
+                .append(URLEncoder.encode(entry.getValue(), "UTF-8"));
+        }
+        try (OutputStream out = c.getOutputStream()) {
+            out.write(encoded.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int code = c.getResponseCode();
+        InputStream stream = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
+        StringBuilder response = new StringBuilder();
+        if (stream != null) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) response.append(line);
+            }
+        }
+        c.disconnect();
+        JSONObject json = response.length() == 0 ? new JSONObject() : new JSONObject(response.toString());
+        if (code < 200 || code >= 300) {
+            throw new IOException(json.optString("error_description", "OAuth HTTP " + code));
         }
         return json;
     }
@@ -452,6 +517,10 @@ public class HomeActivity extends Activity {
             }
         }
         c.disconnect();
+        if (code == 401 && !vault.readRefreshToken().isEmpty()) {
+            refreshOAuthToken();
+            return requestArray(path);
+        }
         if (code < 200 || code >= 300) throw new IOException("GitHub HTTP " + code + ": " + response);
         return new JSONArray(response.toString());
     }
