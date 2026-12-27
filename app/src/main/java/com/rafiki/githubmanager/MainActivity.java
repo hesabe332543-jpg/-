@@ -85,7 +85,6 @@ public class MainActivity extends Activity {
             }).start();
         }
     }
-    }
 
     private void buildUi() {
         getWindow().setStatusBarColor(Color.rgb(12,18,24));
