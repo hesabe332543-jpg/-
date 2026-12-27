@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private TokenVault vault;
     private volatile String token = "", selectedRepo = "";
     private TextView status, repoLabel, loginLabel;
-    private EditText clientIdInput, clientSecretInput, repoNameInput, descriptionInput, patInput;
+    private EditText clientIdInput, clientSecretInput, patInput;
     private Button uploadButton;
     private JSONArray repos = new JSONArray();
     private LinearLayout repoList;
@@ -46,7 +46,9 @@ public class MainActivity extends Activity {
             loginLabel.setText("تم العثور على جلسة محفوظة مشفرة. جارٍ التحقق...");
             runTask(() -> {
                 JSONObject me = request("GET", "/user", null, token);
-                handler.post(() -> { loginLabel.setText("متصل: " + me.optString("login")); say("تم استعادة جلسة الدخول المحفوظة."); loadRepos(); });
+                String login = me.optString("login", "");
+                if (login.isEmpty()) throw new IOException("لم يرجع GitHub اسم الحساب.");
+                handler.post(() -> { loginLabel.setText("متصل فعلياً: @" + login); say("نجح التحقق المباشر من جلسة GitHub المحفوظة."); loadRepos(); });
             }, "فشل التحقق من الجلسة المحفوظة");
         }
     }
@@ -108,14 +110,12 @@ public class MainActivity extends Activity {
         root.addView(logout);
         logout.setOnClickListener(v -> { token=""; selectedRepo=""; vault.clear(); repoLabel.setText("لم يتم اختيار مستودع"); loginLabel.setText("تم تسجيل الخروج"); say("تم مسح جلسة الحساب. بقي إعداد OAuth محفوظاً."); });
 
-        addSection(root, "٢) إنشاء مستودع");
-        repoNameInput = edit("اسم المستودع بالإنجليزية");
-        root.addView(repoNameInput);
-        descriptionInput = edit("وصف المستودع (اختياري)");
-        root.addView(descriptionInput);
-        CheckBox priv = new CheckBox(this); priv.setText("مستودع خاص"); priv.setTextColor(0xffdcebf0); root.addView(priv);
-        Button create = button("إنشاء مستودع جديد", true); root.addView(create);
-        create.setOnClickListener(v -> createRepo(priv.isChecked()));
+        addSection(root, "٢) إنشاء مستودع جديد");
+        TextView createHelp = text("أنشئ مستودعاً عاماً أو خاصاً، وحدد الوصف والرابط والفرع وملفات README و.gitignore والترخيص والميزات.", 12, 0xff91aab5, false);
+        root.addView(createHelp);
+        Button create = button("إعداد المستودع وإنشاؤه", true);
+        root.addView(create);
+        create.setOnClickListener(v -> showCreateRepoDialog());
 
         addSection(root, "٣) المستودعات والرفع");
         repoLabel = text("لم يتم اختيار مستودع", 14, 0xffa9bdc8, false);
@@ -177,7 +177,20 @@ public class MainActivity extends Activity {
     private void say(String s) { status.setText(s); }
     private interface BackgroundTask { void run() throws Exception; }
     private void runTask(BackgroundTask work, String prefix) {
-        new Thread(() -> { try { work.run(); } catch(Exception e) { handler.post(() -> say(prefix + ": " + e.getMessage())); } }).start();
+        new Thread(() -> {
+            try {
+                work.run();
+            } catch(Exception e) {
+                handler.post(() -> {
+                    say(prefix + ": " + e.getMessage());
+                    if (prefix.contains("التحقق من الجلسة") ||
+                        prefix.contains("إكمال الاتصال") ||
+                        prefix.contains("الاتصال بالمفتاح")) {
+                        if (loginLabel != null) loginLabel.setText("فشل الاتصال الفعلي: " + e.getMessage());
+                    }
+                });
+            }
+        }).start();
     }
 
     private JSONObject request(String method,String path,JSONObject body,String auth) throws Exception {
@@ -276,25 +289,250 @@ public class MainActivity extends Activity {
             if(!refresh.isEmpty())vault.saveRefreshToken(refresh);else vault.clearRefreshToken();
             long expires=answer.optLong("expires_in",0);vault.saveExpiresAt(expires>0?System.currentTimeMillis()+expires*1000L:0L);
             JSONObject me=request("GET","/user",null,access);
-            handler.post(()->{loginLabel.setText("متصل: "+me.optString("login"));patInput.setText("");say("تم الاتصال وحفظ الحساب بأمان.");loadRepos();});
+            handler.post(()->{loginLabel.setText("متصل فعلياً: @"+me.optString("login"));patInput.setText("");say("نجح اختبار GitHub بعد التفويض، وتم حفظ الحساب بأمان.");loadRepos();});
         },"فشل إكمال الاتصال بعد موافقة GitHub");
     }
 
     private void connectWithPat() {
         String t=patInput.getText().toString().trim();if(t.isEmpty()){say("أدخل المفتاح.");return;}
         say("جارٍ التحقق من المفتاح...");
-        runTask(() -> {JSONObject me=request("GET","/user",null,t);vault.save(t);vault.clearRefreshToken();token=t;handler.post(()->{loginLabel.setText("متصل: "+me.optString("login"));patInput.setText("");say("تم الاتصال وحفظ المفتاح مشفراً.");loadRepos();});},"فشل الاتصال بالمفتاح");
+        runTask(() -> {JSONObject me=request("GET","/user",null,t);vault.save(t);vault.clearRefreshToken();token=t;handler.post(()->{loginLabel.setText("متصل فعلياً: @"+me.optString("login"));patInput.setText("");say("نجح اختبار GitHub بالمفتاح، وتم حفظه مشفراً.");loadRepos();});},"فشل الاتصال بالمفتاح");
     }
-    private void createRepo(boolean isPrivate) {
-        String name=repoNameInput.getText().toString().trim();
-        if(token.isEmpty()){say("سجل الدخول أولاً.");return;}
-        if(!name.matches("[A-Za-z0-9._-]+")){say("اسم المستودع يجب أن يكون بالإنجليزية دون مسافات.");return;}
-        say("جارٍ إنشاء المستودع...");
+    private void showCreateRepoDialog() {
+        if (token.isEmpty()) {
+            say("اتصل بحساب GitHub أولاً قبل إنشاء مستودع.");
+            return;
+        }
+
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(14), dp(8), dp(14), dp(12));
+
+        TextView intro = text("املأ الاسم والإعدادات. الخيارات مكتوبة بالعربية، وسيتم إرسال قيم GitHub الصحيحة تلقائياً.", 12, 0xff91aab5, false);
+        form.addView(intro);
+
+        EditText name = edit("اسم المستودع — أحرف إنجليزية وأرقام وشرطة");
+        name.setTextDirection(View.TEXT_DIRECTION_LTR);
+        form.addView(name);
+
+        EditText description = edit("وصف مختصر للمستودع (اختياري)");
+        form.addView(description);
+
+        EditText homepage = edit("رابط المشروع أو الموقع (اختياري)");
+        homepage.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        homepage.setTextDirection(View.TEXT_DIRECTION_LTR);
+        form.addView(homepage);
+
+        EditText branch = edit("اسم الفرع الافتراضي");
+        branch.setText("main");
+        branch.setTextDirection(View.TEXT_DIRECTION_LTR);
+        form.addView(branch);
+
+        CheckBox privateRepo = dialogCheck("مستودع خاص — لا يراه الآخرون إلا بإذن");
+        privateRepo.setChecked(false);
+        form.addView(privateRepo);
+
+        CheckBox initialize = dialogCheck("إنشاء README تلقائياً لبدء المستودع");
+        initialize.setChecked(true);
+        form.addView(initialize);
+
+        TextView filesLabel = text("ملفات البداية", 15, 0xff66f0ff, true);
+        filesLabel.setPadding(0, dp(10), 0, dp(2));
+        form.addView(filesLabel);
+
+        TextView gitignoreLabel = text("قالب تجاهل الملفات (.gitignore)", 13, 0xffdcebf0, false);
+        form.addView(gitignoreLabel);
+        Spinner gitignore = formSpinner(new String[]{
+            "بدون قالب", "Android", "Java", "Python", "Node.js", "Gradle", "Unity", "Visual Studio Code"
+        });
+        form.addView(gitignore);
+
+        TextView licenseLabel = text("رخصة المشروع", 13, 0xffdcebf0, false);
+        licenseLabel.setPadding(0, dp(8), 0, 0);
+        form.addView(licenseLabel);
+        Spinner license = formSpinner(new String[]{
+            "بدون رخصة", "MIT — مرنة وشائعة", "Apache 2.0", "GNU GPL 3.0", "BSD 3-Clause", "Unlicense"
+        });
+        form.addView(license);
+
+        TextView featureLabel = text("ميزات المستودع", 15, 0xff66f0ff, true);
+        featureLabel.setPadding(0, dp(10), 0, dp(2));
+        form.addView(featureLabel);
+
+        CheckBox issues = dialogCheck("تفعيل المشكلات (Issues)");
+        issues.setChecked(true);
+        form.addView(issues);
+
+        CheckBox projects = dialogCheck("تفعيل لوحات المشاريع (Projects)");
+        projects.setChecked(false);
+        form.addView(projects);
+
+        CheckBox wiki = dialogCheck("تفعيل الويكي (Wiki)");
+        wiki.setChecked(false);
+        form.addView(wiki);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(form);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("إعداد مستودع GitHub")
+            .setView(scroll)
+            .setNegativeButton("إلغاء", null)
+            .setPositiveButton("إنشاء المستودع", null)
+            .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String repoName = name.getText().toString().trim();
+            String repoDescription = description.getText().toString().trim();
+            String repoHomepage = homepage.getText().toString().trim();
+            String defaultBranch = branch.getText().toString().trim();
+            String gitignoreTemplate = gitignoreTemplate(gitignore.getSelectedItemPosition());
+            String licenseTemplate = licenseTemplate(license.getSelectedItemPosition());
+
+            if (!repoName.matches("[A-Za-z0-9._-]+")) {
+                toast("اسم المستودع مطلوب، واستخدم الإنجليزية والأرقام والشرطة فقط.");
+                return;
+            }
+            if (defaultBranch.isEmpty() ||
+                !defaultBranch.matches("[A-Za-z0-9._/-]+") ||
+                defaultBranch.startsWith("/") || defaultBranch.endsWith("/") ||
+                defaultBranch.contains("..") || defaultBranch.contains("//") ||
+                defaultBranch.endsWith(".lock") || defaultBranch.contains("@{")) {
+                toast("اسم الفرع غير صالح. جرّب main أو develop.");
+                return;
+            }
+            if (!repoHomepage.isEmpty() &&
+                !(repoHomepage.startsWith("https://") || repoHomepage.startsWith("http://"))) {
+                toast("رابط المشروع يجب أن يبدأ بـ https:// أو http://.");
+                return;
+            }
+            if (!initialize.isChecked() &&
+                (!"main".equals(defaultBranch) || !gitignoreTemplate.isEmpty() || !licenseTemplate.isEmpty())) {
+                toast("لإعداد الفرع والقوالب، فعّل إنشاء README أولاً.");
+                return;
+            }
+
+            dialog.dismiss();
+            createRepo(repoName, repoDescription, repoHomepage, defaultBranch,
+                privateRepo.isChecked(), initialize.isChecked(),
+                issues.isChecked(), projects.isChecked(), wiki.isChecked(),
+                gitignoreTemplate, licenseTemplate);
+        }));
+        dialog.show();
+    }
+
+    private CheckBox dialogCheck(String label) {
+        CheckBox box = new CheckBox(this);
+        box.setText(label);
+        box.setTextColor(0xffdcebf0);
+        box.setTextSize(14);
+        box.setPadding(0, dp(2), 0, dp(2));
+        return box;
+    }
+
+    private Spinner formSpinner(String[] labels) {
+        Spinner spinner = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+            android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(48));
+        params.setMargins(0, dp(2), 0, dp(3));
+        spinner.setLayoutParams(params);
+        return spinner;
+    }
+
+    private String gitignoreTemplate(int position) {
+        switch (position) {
+            case 1: return "Android";
+            case 2: return "Java";
+            case 3: return "Python";
+            case 4: return "Node";
+            case 5: return "Gradle";
+            case 6: return "Unity";
+            case 7: return "VisualStudioCode";
+            default: return "";
+        }
+    }
+
+    private String licenseTemplate(int position) {
+        switch (position) {
+            case 1: return "mit";
+            case 2: return "apache-2.0";
+            case 3: return "gpl-3.0";
+            case 4: return "bsd-3-clause";
+            case 5: return "unlicense";
+            default: return "";
+        }
+    }
+
+    private void createRepo(String name, String description, String homepage,
+                            String defaultBranch, boolean isPrivate, boolean autoInit,
+                            boolean hasIssues, boolean hasProjects, boolean hasWiki,
+                            String gitignore, String license) {
+        if (token.isEmpty()) {
+            say("اتصل بحساب GitHub أولاً.");
+            return;
+        }
+        if (!name.matches("[A-Za-z0-9._-]+")) {
+            say("اسم المستودع يجب أن يكون بالإنجليزية دون مسافات.");
+            return;
+        }
+
+        final String auth = token;
+        say("جارٍ إنشاء المستودع بالإعدادات المختارة…");
         runTask(() -> {
-            JSONObject b=new JSONObject();b.put("name",name);b.put("description",descriptionInput.getText().toString().trim());b.put("private",isPrivate);b.put("auto_init",true);
-            JSONObject r=request("POST","/user/repos",b,token);
-            handler.post(()->{selectedRepo=r.optString("full_name");vault.saveSelectedRepo(selectedRepo);repoLabel.setText("المستودع المحدد: "+selectedRepo);say("تم إنشاء المستودع واختياره تلقائياً: "+selectedRepo);loadRepos();});
-        },"تعذر إنشاء المستودع");
+            JSONObject body = new JSONObject();
+            body.put("name", name);
+            body.put("description", description);
+            body.put("private", isPrivate);
+            body.put("auto_init", autoInit);
+            body.put("has_issues", hasIssues);
+            body.put("has_projects", hasProjects);
+            body.put("has_wiki", hasWiki);
+            if (!homepage.isEmpty()) body.put("homepage", homepage);
+            if (!gitignore.isEmpty()) body.put("gitignore_template", gitignore);
+            if (!license.isEmpty()) body.put("license_template", license);
+
+            JSONObject created = request("POST", "/user/repos", body, auth);
+            String fullName = created.optString("full_name", "");
+            if (fullName.isEmpty()) throw new IOException("أنشأ GitHub المستودع دون إرجاع اسمه الكامل.");
+
+            String branchNote = "";
+            String createdDefaultBranch = created.optString("default_branch", "main");
+            if (autoInit && !defaultBranch.equals(createdDefaultBranch)) {
+                try {
+                    String encodedOld = URLEncoder.encode(createdDefaultBranch, "UTF-8");
+                    JSONObject defaultRef = request("GET",
+                        "/repos/" + fullName + "/git/ref/heads/" + encodedOld, null, auth);
+                    String headSha = defaultRef.getJSONObject("object").getString("sha");
+
+                    JSONObject newRef = new JSONObject();
+                    newRef.put("ref", "refs/heads/" + defaultBranch);
+                    newRef.put("sha", headSha);
+                    request("POST", "/repos/" + fullName + "/git/refs", newRef, auth);
+
+                    JSONObject updateDefault = new JSONObject();
+                    updateDefault.put("default_branch", defaultBranch);
+                    request("PATCH", "/repos/" + fullName, updateDefault, auth);
+                } catch (Exception branchError) {
+                    branchNote = "
+لكن تعذر تعيين الفرع " + defaultBranch +
+                        " تلقائياً. الفرع الافتراضي الحالي: " + createdDefaultBranch +
+                        ". التفاصيل: " + branchError.getMessage();
+                }
+            }
+
+            final String resultNote = branchNote;
+            vault.saveSelectedRepo(fullName);
+            selectedRepo = fullName;
+            handler.post(() -> {
+                repoLabel.setText("المستودع المحدد: " + fullName);
+                say("تم إنشاء المستودع بنجاح واختياره تلقائياً: " + fullName +
+                    (resultNote.isEmpty() ? "" : resultNote));
+                loadRepos();
+            });
+        }, "تعذر إنشاء المستودع");
     }
     private void loadRepos() {
         if(token.isEmpty()){say("سجل الدخول أولاً.");return;}
