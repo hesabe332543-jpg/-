@@ -161,6 +161,14 @@ public class HomeActivity extends Activity {
             v -> listReleases());
 
         addActionRow(root,
+            "🔀  إنشاء طلب سحب",
+            "فتح Pull Request بين فرعين",
+            "🧾  سجل التغييرات",
+            "عرض آخر commits وروابطها",
+            v -> createPullRequest(),
+            v -> showCommitHistory());
+
+        addActionRow(root,
             "📦  نشر مشروع جديد",
             "إنشاء مستودع أو اختيار مستودع ثم رفع ZIP والملفات",
             "🌐  نشر موقع",
@@ -540,6 +548,124 @@ public class HomeActivity extends Activity {
             })
             .setNegativeButton("إلغاء", null)
             .show();
+    }
+
+
+    private void createPullRequest() {
+        if (!requireProject()) return;
+        runWork(() -> {
+            JSONObject repository = request("GET", repoPath(), null);
+            String defaultBranch = repository.optString("default_branch", "main");
+            String currentBranch = branchForProject();
+            handler.post(() -> {
+                LinearLayout form = new LinearLayout(this);
+                form.setOrientation(LinearLayout.VERTICAL);
+                form.setPadding(dp(14), dp(8), dp(14), 0);
+                EditText title = new EditText(this);
+                title.setSingleLine(true);
+                title.setHint("عنوان طلب السحب");
+                EditText head = new EditText(this);
+                head.setSingleLine(true);
+                head.setText(currentBranch);
+                head.setHint("فرع التعديلات (head)");
+                EditText base = new EditText(this);
+                base.setSingleLine(true);
+                base.setText(defaultBranch);
+                base.setHint("الفرع المستهدف (base)");
+                EditText body = new EditText(this);
+                body.setHint("وصف التغييرات (اختياري)");
+                body.setGravity(Gravity.TOP | Gravity.RIGHT);
+                body.setMinLines(4);
+                body.setMaxLines(8);
+                form.addView(title);
+                form.addView(head);
+                form.addView(base);
+                form.addView(body);
+                new AlertDialog.Builder(this)
+                    .setTitle("إنشاء Pull Request")
+                    .setView(form)
+                    .setPositiveButton("إنشاء الطلب", (dialog, which) -> {
+                        String prTitle = title.getText().toString().trim();
+                        String prHead = head.getText().toString().trim();
+                        String prBase = base.getText().toString().trim();
+                        String prBody = body.getText().toString().trim();
+                        if (prTitle.isEmpty() || prHead.isEmpty() || prBase.isEmpty()) {
+                            toast("أكمل العنوان والفرعين أولاً.");
+                            return;
+                        }
+                        if (prHead.equals(prBase)) {
+                            toast("اختر فرعين مختلفين.");
+                            return;
+                        }
+                        runWork(() -> {
+                            JSONObject payload = new JSONObject();
+                            payload.put("title", prTitle);
+                            payload.put("head", prHead);
+                            payload.put("base", prBase);
+                            payload.put("body", prBody);
+                            JSONObject result = request("POST", repoPath() + "/pulls", payload);
+                            String url = result.optString("html_url", "");
+                            handler.post(() -> {
+                                setStatus("تم إنشاء Pull Request #" + result.optInt("number"));
+                                if (!url.isEmpty()) {
+                                    new AlertDialog.Builder(this)
+                                        .setTitle("طلب السحب جاهز")
+                                        .setMessage(url)
+                                        .setPositiveButton("فتح", (d, w) -> openUrl(url))
+                                        .setNegativeButton("نسخ الرابط", (d, w) -> copyText(url))
+                                        .show();
+                                }
+                            });
+                        }, "تعذر إنشاء طلب السحب — تحتاج Pull requests: write");
+                    })
+                    .setNegativeButton("إلغاء", null)
+                    .show();
+            });
+        }, "تعذر تحميل إعدادات الفروع");
+    }
+
+    private void showCommitHistory() {
+        if (!requireProject()) return;
+        runWork(() -> {
+            String branch = branchForProject();
+            JSONArray commits = requestArray(repoPath() + "/commits?per_page=30&sha=" +
+                URLEncoder.encode(branch, "UTF-8"));
+            String[] labels = new String[commits.length()];
+            for (int i = 0; i < commits.length(); i++) {
+                JSONObject item = commits.optJSONObject(i);
+                JSONObject commit = item.optJSONObject("commit");
+                String message = commit == null ? "Commit" : commit.optString("message", "Commit");
+                int newline = message.indexOf("\n");
+                if (newline >= 0) message = message.substring(0, newline);
+                if (message.length() > 70) message = message.substring(0, 67) + "…";
+                labels[i] = item.optString("sha").substring(0, Math.min(7, item.optString("sha").length())) +
+                    "  •  " + message;
+            }
+            handler.post(() -> {
+                if (commits.length() == 0) {
+                    toast("لا يوجد سجل تغييرات لهذا الفرع.");
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                    .setTitle("آخر التغييرات — " + branch)
+                    .setItems(labels, (dialog, which) -> {
+                        JSONObject item = commits.optJSONObject(which);
+                        JSONObject commit = item.optJSONObject("commit");
+                        JSONObject author = commit == null ? null : commit.optJSONObject("author");
+                        String details = "الكاتب: " + (author == null ? "غير معروف" : author.optString("name")) +
+                            "\nالتاريخ: " + (author == null ? "" : author.optString("date")) +
+                            "\n\n" + (commit == null ? "" : commit.optString("message"));
+                        new AlertDialog.Builder(this)
+                            .setTitle("Commit " + item.optString("sha").substring(0, 7))
+                            .setMessage(details)
+                            .setPositiveButton("فتح التغيير", (d, w) -> openUrl(item.optString("html_url")))
+                            .setNegativeButton("إغلاق", null)
+                            .show();
+                    })
+                    .setNegativeButton("إغلاق", null)
+                    .show();
+            });
+        }, "تعذر تحميل سجل التغييرات");
     }
 
     private void listReleases() {
