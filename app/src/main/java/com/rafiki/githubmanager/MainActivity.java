@@ -208,6 +208,10 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private JSONObject request(String method,String path,JSONObject body) throws Exception {
+        return request(method,path,body,token,true);
+    }
+
     private JSONObject request(String method,String path,JSONObject body,String auth) throws Exception {
         return request(method,path,body,auth,true);
     }
