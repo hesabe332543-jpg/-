@@ -956,7 +956,7 @@ public class HomeActivity extends Activity {
         if (!requireProject()) return;
         runWork(() -> {
             JSONObject repo = request("GET", repoPath(), null);
-            String branch = repo.optString("default_branch", "main");
+            String branch = branchForProject();
             String sourcePath = "/";
             try {
                 request("GET", repoPath() + "/contents/index.html", null);
@@ -1145,6 +1145,7 @@ public class HomeActivity extends Activity {
                     body.put("tag_name", tagName);
                     body.put("name", finalName);
                     body.put("generate_release_notes", true);
+                    body.put("target_commitish", branchForProject());
                     JSONObject result = request("POST", repoPath() + "/releases", body);
                     String url = result.optString("html_url", "https://github.com/" + selectedRepo + "/releases");
                     handler.post(() -> {
@@ -1166,7 +1167,8 @@ public class HomeActivity extends Activity {
         if (!requireProject()) return;
         runWork(() -> {
             JSONObject repo = request("GET", repoPath(), null);
-            JSONArray files = requestArray(repoPath() + "/contents");
+            String branch = branchForProject();
+            JSONArray files = requestArray(repoPath() + "/contents?ref=" + URLEncoder.encode(branch, "UTF-8"));
             StringBuilder names = new StringBuilder();
             boolean html = false, gradle = false, packageJson = false, workflow = false, python = false;
             for (int i = 0; i < files.length(); i++) {
