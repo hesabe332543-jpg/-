@@ -116,13 +116,18 @@ public class SettingsActivity extends Activity {
         LinearLayout statusCard = card();
         accountStatus = label("جارٍ التحقق من حالة الاتصال…", 14, 0xffd7e8ed, true);
         statusCard.addView(accountStatus);
+        TextView persistenceNote = label(
+            "الحفظ التلقائي: بعد نجاح التحقق يُحفظ مفتاح GitHub مشفراً على هذا الهاتف. سيستعيده رفيقي تلقائياً عند فتح التطبيق وحتى بعد إعادة تشغيل الهاتف؛ لن تحتاج إلى لصقه في كل مرة. يلزم إدخال مفتاح جديد فقط بعد تسجيل الخروج، أو حذف بيانات التطبيق/إلغاء تثبيته، أو إلغاء المفتاح أو انتهاء صلاحيته.",
+            12, 0xff9db3bd, false);
+        persistenceNote.setPadding(0, dp(8), 0, dp(4));
+        statusCard.addView(persistenceNote);
         verifyButton = button("اختبار الاتصال الآن", false);
         statusCard.addView(verifyButton);
         verifyButton.setOnClickListener(v -> verifyAccount(true));
         root.addView(statusCard);
 
         addSection(root, "مفتاح GitHub الشخصي — PAT");
-        TextView patHelp = label("هذا هو الخيار الأبسط لمعظم المستخدمين. أنشئ مفتاحاً محدود الصلاحيات، والصقه هنا. سيختبر التطبيق المفتاح مع GitHub قبل حفظه مشفراً على الهاتف.", 12, 0xff9db3bd, false);
+        TextView patHelp = label("هذا هو الخيار الأبسط لمعظم المستخدمين. أنشئ مفتاحاً محدود الصلاحيات، والصقه هنا مرة واحدة فقط. بعد نجاح الاختبار يحفظه رفيقي تلقائياً ويستخدمه في المرات القادمة دون طلبه مجدداً.", 12, 0xff9db3bd, false);
         root.addView(patHelp);
 
         patInput = edit("الصق مفتاح GitHub هنا");
