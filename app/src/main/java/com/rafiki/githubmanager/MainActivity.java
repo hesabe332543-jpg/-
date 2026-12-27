@@ -88,7 +88,7 @@ public class MainActivity extends Activity {
         patInput = edit("مفتاح GitHub الشخصي Fine-grained PAT");
         patInput.setInputType( android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         root.addView(patInput);
-        TextView patHelp = text("لأمان أفضل: أنشئ Fine-grained token واختر المستودعات المطلوبة فقط. الصلاحيات الشائعة: Metadata قراءة، Contents قراءة وكتابة، Actions حسب الحاجة، وPages مع Administration عند إعداد موقع.", 12, 0xff91aab5, false);
+        TextView patHelp = text("لأمان أفضل اختر Fine-grained token ثم Only select repositories، وحدد المشاريع التي تريدها فقط. الصلاحيات المقترحة: Contents وActions وIssues وPull requests، وأضف Pages وAdministration عند نشر موقع.", 12, 0xff91aab5, false);
         patHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
         root.addView(patHelp);
         Button createPat = button("إنشاء مفتاح محدود من موقع GitHub", false);
@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
         createPat.setOnClickListener(v -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(
-                    "https://github.com/settings/personal-access-tokens/new?name=Rafiki+GitHub+Manager&description=Scoped+token+for+the+Rafiki+Android+app")));
+                    "https://github.com/settings/personal-access-tokens/new?name=Rafiki+GitHub+Manager&description=Scoped+token+for+the+Rafiki+Android+app&contents=write&actions=write&issues=write&pull_requests=write&pages=write&administration=write")));
             } catch (Exception e) {
                 say("تعذر فتح صفحة إنشاء المفتاح.");
             }
