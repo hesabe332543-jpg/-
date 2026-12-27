@@ -78,9 +78,12 @@ public class MainActivity extends Activity {
         clientSecretInput = edit("Client Secret — إعداد لمرة واحدة");
         clientSecretInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         root.addView(clientSecretInput);
-        Button oauth = button("تسجيل الدخول بحساب GitHub", true);
+        Button oauth = button("تسجيل الدخول عبر موقع GitHub", true);
         root.addView(oauth);
         oauth.setOnClickListener(v -> startBrowserLogin());
+        TextView oauthHelp = text("ستفتح صفحة GitHub الرسمية للموافقة، ثم يعود التطبيق تلقائياً. هذا تفويض مجاني وليس اشتراكاً.", 12, 0xff91aab5, false);
+        oauthHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
+        root.addView(oauthHelp);
 
         patInput = edit("مفتاح GitHub الشخصي Fine-grained PAT");
         patInput.setInputType( android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -88,6 +91,16 @@ public class MainActivity extends Activity {
         TextView patHelp = text("لأمان أفضل: أنشئ Fine-grained token واختر المستودعات المطلوبة فقط. الصلاحيات الشائعة: Metadata قراءة، Contents قراءة وكتابة، Actions حسب الحاجة، وPages مع Administration عند إعداد موقع.", 12, 0xff91aab5, false);
         patHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
         root.addView(patHelp);
+        Button createPat = button("إنشاء مفتاح محدود من موقع GitHub", false);
+        root.addView(createPat);
+        createPat.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(
+                    "https://github.com/settings/personal-access-tokens/new?name=Rafiki+GitHub+Manager&description=Scoped+token+for+the+Rafiki+Android+app")));
+            } catch (Exception e) {
+                say("تعذر فتح صفحة إنشاء المفتاح.");
+            }
+        });
         Button pat = button("الاتصال بالمفتاح الشخصي", false);
         root.addView(pat);
         pat.setOnClickListener(v -> connectWithPat());
