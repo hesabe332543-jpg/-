@@ -804,8 +804,8 @@ public class HomeActivity extends Activity {
     private void chooseRepository() {
         refreshLocalState();
         if (token.isEmpty()) {
-            toast("سجّل الدخول أولاً من إدارة المشاريع.");
-            openManager();
+            toast("افتح الإعدادات واتصل بحساب GitHub أولاً.");
+            openSettings();
             return;
         }
         runWork(() -> {
