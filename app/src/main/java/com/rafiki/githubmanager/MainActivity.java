@@ -949,6 +949,12 @@ public class MainActivity extends Activity {
             JSONObject source = sources.getJSONObject(i);
             String localName = source.getString("local_name");
             File destination = new File(sessionDir,localName);
+            if(destination.exists() && destination.isFile() && !source.optBoolean("staged",false)) {
+                // The app may have closed after the atomic rename but before saving the flag.
+                source.put("staged",true);
+                source.put("size",destination.length());
+                savePendingUpload(state);
+            }
             if(source.optBoolean("staged",false) && destination.exists()) {
                 total += destination.length();
                 continue;
