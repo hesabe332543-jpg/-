@@ -710,8 +710,9 @@ public class HomeActivity extends Activity {
             String branch = branchForProject();
             String[] repoName = selectedRepo.split("/", 2);
             String fileName = repoName[1] + "-" + branch.replaceAll("[^A-Za-z0-9._-]", "_") + ".zip";
+            String encodedBranch = URLEncoder.encode(branch, "UTF-8");
             handler.post(() -> requestDownload(
-                repoPath() + "/zipball/" + URLEncoder.encode(branch), fileName));
+                repoPath() + "/zipball/" + encodedBranch, fileName));
         }, "تعذر تجهيز نسخة المشروع");
     }
 
@@ -780,7 +781,8 @@ public class HomeActivity extends Activity {
                 }
             }
             out.flush();
-            handler.post(() -> setStatus("اكتمل التنزيل: " + (total / 1024) + " KB" +
+            final long finalTotal = total;
+            handler.post(() -> setStatus("اكتمل التنزيل: " + (finalTotal / 1024) + " KB" +
                 (expected > 0 ? " من " + (expected / 1024) + " KB" : "") + "."));
         } finally {
             connection.disconnect();
