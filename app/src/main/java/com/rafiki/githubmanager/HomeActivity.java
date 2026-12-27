@@ -214,7 +214,7 @@ public class HomeActivity extends Activity {
 
     private void updateLocalCards() {
         if (accountView == null) return;
-        accountView.setText(token.isEmpty() ? "غير متصل — افتح إدارة المشاريع لتسجيل الدخول" : "تم العثور على جلسة GitHub محفوظة");
+        accountView.setText(token.isEmpty() ? "غير متصل — لا توجد جلسة دخول محفوظة" : "توجد جلسة محفوظة — لم يتم التحقق من صلاحيتها بعد");
         if (selectedRepo.isEmpty()) {
             repoView.setText("لم يتم اختيار مشروع بعد");
         } else {
@@ -228,17 +228,36 @@ public class HomeActivity extends Activity {
         refreshLocalState();
         updateLocalCards();
         if (token.isEmpty()) {
+            accountView.setText("غير متصل — لا توجد جلسة دخول محفوظة");
             setStatus("سجّل الدخول من شاشة إدارة المشاريع أولاً.");
             return;
         }
-        runWork(() -> {
-            JSONObject me = request("GET", "/user", null);
-            handler.post(() -> {
-                accountView.setText("متصل بحساب: " + me.optString("login", "GitHub"));
-                repoView.setText(selectedRepo.isEmpty() ? "اختر مشروعاً من إدارة المشاريع" : "المشروع المحدد: " + selectedRepo);
-                setStatus("الاتصال بحساب GitHub يعمل.");
-            });
-        }, "تعذر التحقق من الحساب");
+        accountView.setText("جارٍ اختبار الاتصال الحقيقي بحساب GitHub…");
+        setStatus("يتم الآن إرسال طلب موثّق إلى GitHub للتحقق من الحساب.");
+        new Thread(() -> {
+            try {
+                // /user is an authenticated endpoint: a successful response proves
+                // that GitHub accepted the saved credential and identifies its owner.
+                JSONObject me = request("GET", "/user", null);
+                String login = me.optString("login", "");
+                if (login.isEmpty()) throw new IOException("لم يرجع GitHub اسم الحساب.");
+                handler.post(() -> {
+                    accountView.setText("متصل فعلياً بحساب GitHub: @" + login);
+                    repoView.setText(selectedRepo.isEmpty()
+                        ? "الاتصال موثّق. اختر مستودعاً من إدارة المشاريع."
+                        : "المستودع المحدد: " + selectedRepo);
+                    setStatus("نجح اختبار الاتصال الحقيقي. GitHub أكد هوية الحساب @" + login + ".");
+                });
+            } catch (Exception e) {
+                String message = friendlyError("فشل الاتصال الفعلي بحساب GitHub", e);
+                handler.post(() -> {
+                    accountView.setText("فشل الاتصال الفعلي — لم يتم تأكيد الحساب");
+                    repoView.setText("قد تكون الجلسة منتهية أو المفتاح غير صحيح أو لا يوجد إنترنت.");
+                    setStatus(message);
+                    toast(message);
+                });
+            }
+        }).start();
     }
 
     private void addSection(LinearLayout root, String title) {
