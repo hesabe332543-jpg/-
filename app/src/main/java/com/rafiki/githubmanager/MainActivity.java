@@ -766,12 +766,17 @@ public class MainActivity extends Activity {
         if(resumeUploadButton==null || discardUploadButton==null) return;
         JSONObject state = readPendingUpload();
         boolean pending = state != null;
+        boolean running = uploadRunning.get();
         resumeUploadButton.setVisibility(pending ? View.VISIBLE : View.GONE);
         discardUploadButton.setVisibility(pending ? View.VISIBLE : View.GONE);
+        resumeUploadButton.setEnabled(pending && !running);
+        discardUploadButton.setEnabled(pending && !running);
         if(pending) {
             JSONObject done = state.optJSONObject("uploaded_blobs");
-            resumeUploadButton.setText("استكمال الرفع المعلق (" + (done==null?0:done.length()) +
-                " ملفاً مكتملاً) — " + state.optString("folder","uploads"));
+            resumeUploadButton.setText(running
+                ? "الرفع جارٍ الآن…"
+                : "استكمال الرفع المعلق (" + (done==null?0:done.length()) +
+                    " ملفاً مكتملاً) — " + state.optString("folder","uploads"));
         }
     }
 
@@ -842,6 +847,7 @@ public class MainActivity extends Activity {
             say("هناك عملية رفع تعمل حالياً.");
             return;
         }
+        updatePendingUploadButtons();
         say("جارٍ استكمال تجهيز الملفات والتحقق من نقطة التوقف…");
         new Thread(() -> {
             try {
@@ -856,11 +862,16 @@ public class MainActivity extends Activity {
                 });
             } finally {
                 uploadRunning.set(false);
+                handler.post(this::updatePendingUploadButtons);
             }
         }).start();
     }
 
     private void confirmDiscardPendingUpload() {
+        if(uploadRunning.get()) {
+            toast("لا يمكن إلغاء العملية أثناء إرسال ملف. انتظر حتى تتوقف أو ينقطع الاتصال.");
+            return;
+        }
         JSONObject state = readPendingUpload();
         if(state==null) { updatePendingUploadButtons(); return; }
         new AlertDialog.Builder(this)
@@ -872,6 +883,10 @@ public class MainActivity extends Activity {
     }
 
     private void discardPendingUpload() {
+        if(uploadRunning.get()) {
+            toast("عملية الرفع تعمل الآن؛ لا يمكن حذف ملفاتها المؤقتة.");
+            return;
+        }
         JSONObject state = readPendingUpload();
         if(state!=null) {
             releaseSourcePermissions(state);
