@@ -82,10 +82,13 @@ public class MainActivity extends Activity {
         root.addView(oauth);
         oauth.setOnClickListener(v -> startBrowserLogin());
 
-        patInput = edit("أو أدخل Personal Access Token");
+        patInput = edit("مفتاح GitHub الشخصي Fine-grained PAT");
         patInput.setInputType( android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         root.addView(patInput);
-        Button pat = button("الاتصال بالمفتاح", false);
+        TextView patHelp = text("لأمان أفضل: أنشئ Fine-grained token واختر المستودعات المطلوبة فقط. الصلاحيات الشائعة: Metadata قراءة، Contents قراءة وكتابة، Actions حسب الحاجة، وPages مع Administration عند إعداد موقع.", 12, 0xff91aab5, false);
+        patHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
+        root.addView(patHelp);
+        Button pat = button("الاتصال بالمفتاح الشخصي", false);
         root.addView(pat);
         pat.setOnClickListener(v -> connectWithPat());
         Button logout = button("تسجيل الخروج ومسح الجلسة", false);
@@ -385,6 +388,8 @@ public class MainActivity extends Activity {
             String[] pair=targetRepo.split("/",2);if(pair.length!=2)throw new IOException("اختر مستودعاً صحيحاً أولاً.");String owner=pair[0],repo=pair[1];
             JSONObject meta=request("GET","/repos/"+owner+"/"+repo,null,token);
             String branch=meta.optString("default_branch","main");
+            String chosenBranch=getSharedPreferences("project_prefs",MODE_PRIVATE).getString("branch:"+targetRepo,"");
+            if(!chosenBranch.isEmpty()) branch=chosenBranch;
             JSONObject ref=request("GET","/repos/"+owner+"/"+repo+"/git/ref/heads/"+URLEncoder.encode(branch,"UTF-8"),null,token);
             String parent=ref.getJSONObject("object").getString("sha");
             JSONObject commit=request("GET","/repos/"+owner+"/"+repo+"/git/commits/"+parent,null,token);
