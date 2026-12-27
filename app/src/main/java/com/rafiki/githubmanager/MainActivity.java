@@ -26,10 +26,11 @@ public class MainActivity extends Activity {
     private TokenVault vault;
     private volatile String token = "", selectedRepo = "";
     private TextView status, repoLabel, loginLabel;
-    private EditText clientIdInput, clientSecretInput, patInput;
     private Button uploadButton, resumeUploadButton, discardUploadButton;
     private boolean uploadViaPullRequest = true;
     private String pendingDestinationFolder = "";
+    private String managerVerifiedToken = "";
+    private volatile boolean managerSessionCheckRunning = false;
     private final java.util.concurrent.atomic.AtomicBoolean uploadRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final String UPLOAD_PREFS = "rafiki_upload_checkpoint";
     private static final String UPLOAD_KEY = "pending_upload";
@@ -44,19 +45,46 @@ public class MainActivity extends Activity {
         selectedRepo = vault.readSelectedRepo();
         buildUi();
         updatePendingUploadButtons();
-        clientIdInput.setText(vault.readClientId());
-        clientSecretInput.setText(vault.readClientSecret());
         if (!selectedRepo.isEmpty()) repoLabel.setText("المستودع المحفوظ: " + selectedRepo);
-        handleOAuthCallback(getIntent());
-        if (!token.isEmpty()) {
-            loginLabel.setText("تم العثور على جلسة محفوظة مشفرة. جارٍ التحقق...");
-            runTask(() -> {
-                JSONObject me = request("GET", "/user", null, token);
-                String login = me.optString("login", "");
-                if (login.isEmpty()) throw new IOException("لم يرجع GitHub اسم الحساب.");
-                handler.post(() -> { loginLabel.setText("متصل فعلياً: @" + login); say("نجح التحقق المباشر من جلسة GitHub المحفوظة."); loadRepos(); });
-            }, "فشل التحقق من الجلسة المحفوظة");
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (vault == null) return;
+        token = vault.read();
+        selectedRepo = vault.readSelectedRepo();
+        if (repoLabel != null) repoLabel.setText(selectedRepo.isEmpty()
+            ? "لم يتم اختيار مستودع" : "المستودع المحدد: " + selectedRepo);
+        if (token.isEmpty()) {
+            managerVerifiedToken = "";
+            if (loginLabel != null) loginLabel.setText("غير متصل — افتح إعدادات GitHub لإضافة مفتاح الدخول");
+            return;
         }
+        if (!token.equals(managerVerifiedToken) && !managerSessionCheckRunning) {
+            managerSessionCheckRunning = true;
+            final String auth = token;
+            new Thread(() -> {
+                try {
+                    JSONObject me = request("GET", "/user", null, auth);
+                    String login = me.optString("login", "");
+                    if (login.isEmpty()) throw new IOException("لم يرجع GitHub اسم الحساب.");
+                    managerVerifiedToken = token;
+                    handler.post(() -> {
+                        if (loginLabel != null) loginLabel.setText("متصل فعلياً: @" + login);
+                        say("تم التحقق من اتصال GitHub.");
+                        loadRepos();
+                    });
+                } catch (Exception e) {
+                    handler.post(() -> {
+                        if (loginLabel != null) loginLabel.setText("تعذر التحقق من جلسة GitHub — راجع الإعدادات.");
+                        say("فشل التحقق من الاتصال: " + e.getMessage());
+                    });
+                } finally {
+                    managerSessionCheckRunning = false;
+                }
+            }).start();
+        }
+    }
     }
 
     private void buildUi() {
@@ -78,43 +106,17 @@ public class MainActivity extends Activity {
         subtitle.setGravity(Gravity.CENTER);
         root.addView(subtitle);
 
-        addSection(root, "١) تسجيل الدخول إلى GitHub");
-        loginLabel = text(token.isEmpty() ? "غير متصل" : "جلسة محفوظة", 14, 0xffa9bdc8, false);
+        addSection(root, "١) الحساب والإعدادات");
+        loginLabel = text(token.isEmpty()
+            ? "غير متصل — أضف مفتاح GitHub من الإعدادات"
+            : "توجد جلسة محفوظة — جارٍ التحقق من الحساب", 14, 0xffa9bdc8, false);
         root.addView(loginLabel);
-        clientIdInput = edit("معرّف تطبيق GitHub (إعداد لمرة واحدة)");
-        root.addView(clientIdInput);
-        clientSecretInput = edit("Client Secret — إعداد لمرة واحدة");
-        clientSecretInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        root.addView(clientSecretInput);
-        Button oauth = button("تسجيل الدخول عبر موقع GitHub", true);
-        root.addView(oauth);
-        oauth.setOnClickListener(v -> startBrowserLogin());
-        TextView oauthHelp = text("ستفتح صفحة GitHub الرسمية للموافقة، ثم يعود التطبيق تلقائياً. هذا تفويض مجاني وليس اشتراكاً.", 12, 0xff91aab5, false);
-        oauthHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
-        root.addView(oauthHelp);
-
-        patInput = edit("مفتاح GitHub الشخصي Fine-grained PAT");
-        patInput.setInputType( android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        root.addView(patInput);
-        TextView patHelp = text("لأمان أفضل اختر Fine-grained token ثم Only select repositories، وحدد المشاريع التي تريدها فقط. الصلاحيات المقترحة: Contents وActions وIssues وPull requests، وأضف Pages وAdministration عند نشر موقع.", 12, 0xff91aab5, false);
-        patHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
-        root.addView(patHelp);
-        Button createPat = button("إنشاء مفتاح محدود من موقع GitHub", false);
-        root.addView(createPat);
-        createPat.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(
-                    "https://github.com/settings/personal-access-tokens/new?name=Rafiki+GitHub+Manager&description=Scoped+token+for+the+Rafiki+Android+app&contents=write&actions=write&issues=write&pull_requests=write&pages=write&administration=write")));
-            } catch (Exception e) {
-                say("تعذر فتح صفحة إنشاء المفتاح.");
-            }
-        });
-        Button pat = button("الاتصال بالمفتاح الشخصي", false);
-        root.addView(pat);
-        pat.setOnClickListener(v -> connectWithPat());
-        Button logout = button("تسجيل الخروج ومسح الجلسة", false);
-        root.addView(logout);
-        logout.setOnClickListener(v -> { token=""; selectedRepo=""; vault.clear(); repoLabel.setText("لم يتم اختيار مستودع"); loginLabel.setText("تم تسجيل الخروج"); say("تم مسح جلسة الحساب. بقي إعداد OAuth محفوظاً."); });
+        Button settings = button("⚙ إعدادات الحساب ومفتاح GitHub", true);
+        root.addView(settings);
+        settings.setOnClickListener(v -> openSettings());
+        TextView accountHelp = text("إدارة مفاتيح الاتصال وتسجيل الدخول أصبحت في صفحة إعدادات مستقلة، بعيداً عن شاشة العمل.", 12, 0xff91aab5, false);
+        accountHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
+        root.addView(accountHelp);
 
         addSection(root, "٢) إنشاء مستودع جديد");
         TextView createHelp = text("أنشئ مستودعاً عاماً أو خاصاً، وحدد الوصف والرابط والفرع وملفات README و.gitignore والترخيص والميزات.", 12, 0xff91aab5, false);
@@ -257,66 +259,10 @@ public class MainActivity extends Activity {
         return j;
     }
 
-    private void startBrowserLogin() {
-        String client=clientIdInput.getText().toString().trim();
-        String clientSecret=clientSecretInput.getText().toString().trim();
-        if(client.isEmpty()||clientSecret.isEmpty()){say("أدخل Client ID وClient Secret مرة واحدة من إعداد تطبيق GitHub.");return;}
-        vault.saveClientId(client);
-        try{vault.saveClientSecret(clientSecret);}catch(Exception e){say("تعذر حفظ إعداد OAuth المشفر: "+e.getMessage());return;}
-        try {
-            byte[] random=new byte[32]; new SecureRandom().nextBytes(random);
-            String verifier=Base64.encodeToString(random,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);
-            String challenge=Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)),Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);
-            byte[] stateBytes=new byte[24];new SecureRandom().nextBytes(stateBytes);
-            String state=Base64.encodeToString(stateBytes,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);
-            getSharedPreferences("oauth_pending",MODE_PRIVATE).edit().putString("verifier",verifier).putString("state",state).apply();
-            Uri auth=Uri.parse("https://github.com/login/oauth/authorize").buildUpon()
-                .appendQueryParameter("client_id",client).appendQueryParameter("redirect_uri",REDIRECT_URI)
-                .appendQueryParameter("scope","repo").appendQueryParameter("state",state)
-                .appendQueryParameter("code_challenge",challenge).appendQueryParameter("code_challenge_method","S256").build();
-            say("سيتم فتح GitHub الرسمي. وافق على صلاحيات التطبيق للمتابعة.");
-            startActivity(new Intent(Intent.ACTION_VIEW,auth));
-        } catch(Exception e){say("تعذر بدء تسجيل الدخول: "+e.getMessage());}
+    private void openSettings() {
+        startActivity(new Intent(this, SettingsActivity.class));
     }
 
-    @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent); setIntent(intent); handleOAuthCallback(intent);
-    }
-
-    private void handleOAuthCallback(Intent intent) {
-        Uri uri=intent==null?null:intent.getData();
-        if(uri==null||!"rafikigithub".equals(uri.getScheme())||!"oauth".equals(uri.getHost()))return;
-        String err=uri.getQueryParameter("error");
-        if(err!=null){say("لم تتم الموافقة: "+err);return;}
-        String code=uri.getQueryParameter("code"), state=uri.getQueryParameter("state");
-        android.content.SharedPreferences pending=getSharedPreferences("oauth_pending",MODE_PRIVATE);
-        String expected=pending.getString("state",""), verifier=pending.getString("verifier","");
-        if(code==null||state==null||!state.equals(expected)||verifier.isEmpty()){say("تعذر التحقق من رجوع GitHub. أعد المحاولة.");return;}
-        pending.edit().clear().apply();
-        String client=clientIdInput.getText().toString().trim();
-        if(client.isEmpty())client=vault.readClientId();
-        final String clientId=client, clientSecret=vault.readClientSecret(), codeVerifier=verifier;
-        say("تمت الموافقة. جارٍ إكمال الاتصال بحسابك...");
-        runTask(()->{
-            Map<String,String> p=new HashMap<>();p.put("client_id",clientId);p.put("code",code);
-            p.put("redirect_uri",REDIRECT_URI);p.put("code_verifier",codeVerifier);p.put("client_secret",clientSecret);
-            JSONObject answer=formPost("https://github.com/login/oauth/access_token",p);
-            String access=answer.optString("access_token","");
-            if(access.isEmpty())throw new IOException(answer.optString("error_description",answer.optString("error","لم يرجع GitHub مفتاح الدخول")));
-            vault.save(access);token=access;
-            String refresh=answer.optString("refresh_token","");
-            if(!refresh.isEmpty())vault.saveRefreshToken(refresh);else vault.clearRefreshToken();
-            long expires=answer.optLong("expires_in",0);vault.saveExpiresAt(expires>0?System.currentTimeMillis()+expires*1000L:0L);
-            JSONObject me=request("GET","/user",null,access);
-            handler.post(()->{loginLabel.setText("متصل فعلياً: @"+me.optString("login"));patInput.setText("");say("نجح اختبار GitHub بعد التفويض، وتم حفظ الحساب بأمان.");loadRepos();});
-        },"فشل إكمال الاتصال بعد موافقة GitHub");
-    }
-
-    private void connectWithPat() {
-        String t=patInput.getText().toString().trim();if(t.isEmpty()){say("أدخل المفتاح.");return;}
-        say("جارٍ التحقق من المفتاح...");
-        runTask(() -> {JSONObject me=request("GET","/user",null,t);vault.save(t);vault.clearRefreshToken();token=t;handler.post(()->{loginLabel.setText("متصل فعلياً: @"+me.optString("login"));patInput.setText("");say("نجح اختبار GitHub بالمفتاح، وتم حفظه مشفراً.");loadRepos();});},"فشل الاتصال بالمفتاح");
-    }
     private void showCreateRepoDialog() {
         if (token.isEmpty()) {
             say("اتصل بحساب GitHub أولاً قبل إنشاء مستودع.");
@@ -447,8 +393,7 @@ public class MainActivity extends Activity {
             dialog.dismiss();
             createRepo(repoName, repoDescription, repoHomepage, defaultBranch,
                 privateRepo.isChecked(), initialize.isChecked(),
-                issues.isChecked(), projects.isChecked(), wiki.isChecked(),                gitignoreTemplate, licenseTemplate);        }));
-        dialog.show();
+                issues.isChecked(), projects.isChecked(), wiki.isChecked(),                gitignoreTemplate, licenseTemplate);        }));        dialog.show();
     }
 
     private CheckBox dialogCheck(String label) {
@@ -897,8 +842,7 @@ public class MainActivity extends Activity {
                 });
             } finally {
                 uploadRunning.set(false);                handler.post(this::updatePendingUploadButtons);
-            }
-        }).start();
+            }        }).start();
     }
 
     private void confirmDiscardPendingUpload() {
