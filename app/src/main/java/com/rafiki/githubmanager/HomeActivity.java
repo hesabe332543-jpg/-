@@ -106,12 +106,18 @@ public class HomeActivity extends Activity {
         hero.addView(heroActions);
         Button manage = smallButton("إدارة المشاريع");
         manage.setOnClickListener(v -> openManager());
-        heroActions.addView(manage, new LinearLayout.LayoutParams(0, dp(46), 1));
-        Button refresh = smallButton("تحديث الحالة");
+        LinearLayout.LayoutParams actionLp = new LinearLayout.LayoutParams(0, dp(46), 1);
+        heroActions.addView(manage, actionLp);
+        Button refresh = smallButton("تحديث");
         refresh.setOnClickListener(v -> verifyAccount());
         LinearLayout.LayoutParams refreshLp = new LinearLayout.LayoutParams(0, dp(46), 1);
-        refreshLp.setMargins(dp(8), 0, 0, 0);
+        refreshLp.setMargins(dp(6), 0, 0, 0);
         heroActions.addView(refresh, refreshLp);
+        Button settings = smallButton("⚙ الإعدادات");
+        settings.setOnClickListener(v -> openSettings());
+        LinearLayout.LayoutParams settingsLp = new LinearLayout.LayoutParams(0, dp(46), 1);
+        settingsLp.setMargins(dp(6), 0, 0, 0);
+        heroActions.addView(settings, settingsLp);
 
         addSection(root, "حسابك ومشروعك");
         LinearLayout accountCard = infoCard();
@@ -231,7 +237,7 @@ public class HomeActivity extends Activity {
         updateLocalCards();
         if (token.isEmpty()) {
             accountView.setText("غير متصل — لا توجد جلسة دخول محفوظة");
-            setStatus("سجّل الدخول من شاشة إدارة المشاريع أولاً.");
+            setStatus("سجّل الدخول من صفحة الإعدادات أولاً.");
             return;
         }
         accountView.setText("جارٍ اختبار الاتصال الحقيقي بحساب GitHub…");
@@ -532,7 +538,7 @@ public class HomeActivity extends Activity {
     private boolean requireProject() {
         refreshLocalState();
         if (token.isEmpty()) {
-            toast("افتح إدارة المشاريع وسجّل الدخول إلى GitHub أولاً.");
+            toast("افتح الإعدادات واتصل بحساب GitHub أولاً.");
             return false;
         }
         if (selectedRepo.isEmpty() || !selectedRepo.contains("/")) {
@@ -548,6 +554,10 @@ public class HomeActivity extends Activity {
 
     private void openManager() {
         startActivity(new Intent(this, MainActivity.class));
+    }
+
+    private void openSettings() {
+        startActivity(new Intent(this, SettingsActivity.class));
     }
     private void listCollaborationItems(boolean pullRequests) {
         if (!requireProject()) return;
