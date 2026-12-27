@@ -657,19 +657,313 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onActivityResult(int req,int result,Intent data) {
-        super.onActivityResult(req,result,data);
-        if(req!=PICK_FILES||result!=RESULT_OK||data==null)return;
-        ArrayList<Uri> uris=new ArrayList<>();
-        if(data.getClipData()!=null){for(int i=0;i<data.getClipData().getItemCount();i++)uris.add(data.getClipData().getItemAt(i).getUri());}
-        else if(data.getData()!=null)uris.add(data.getData());
-        if(uris.isEmpty())return;
-        say("تم اختيار "+uris.size()+" ملفاً. جارٍ تجهيزها...");
-        final String destination=selectedRepo;
-        final boolean createReviewRequest = uploadViaPullRequest;
-        new Thread(() -> uploadUris(uris,destination,createReviewRequest)).start();
+    private void showUploadSetupDialog() {
+        if (token.isEmpty()) { say("سجّل الدخول أولاً."); return; }
+        if (selectedRepo.isEmpty()) { say("اختر المستودع الهدف أولاً."); return; }
+        if (readPendingUpload() != null) {
+            toast("توجد عملية رفع معلقة. استكملها أو ألغها قبل بدء رفع جديد.");
+            updatePendingUploadButtons();
+            return;
+        }
+
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(14), dp(8), dp(14), dp(4));
+
+        form.addView(text("المجلد الذي ستوضع بداخله الملفات في المستودع", 13, 0xffdcebf0, false));
+        EditText folderInput = edit("مثال: uploads/my-files");
+        folderInput.setText("uploads/" + new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()));
+        folderInput.setTextDirection(View.TEXT_DIRECTION_LTR);
+        form.addView(folderInput);
+
+        TextView modeLabel = text("طريقة الرفع", 13, 0xffdcebf0, false);
+        modeLabel.setPadding(0, dp(8), 0, 0);
+        form.addView(modeLabel);
+        RadioGroup modes = new RadioGroup(this);
+        modes.setOrientation(RadioGroup.VERTICAL);
+        modes.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        RadioButton safeMode = new RadioButton(this);
+        safeMode.setText("آمن: فرع منفصل + طلب مراجعة قبل الدمج");
+        safeMode.setTextColor(0xffdcebf0);
+        safeMode.setChecked(true);
+        RadioButton directMode = new RadioButton(this);
+        directMode.setText("مباشر: تحديث فرع العمل الحالي");
+        directMode.setTextColor(0xffdcebf0);
+        modes.addView(safeMode);
+        modes.addView(directMode);
+        form.addView(modes);
+
+        form.addView(text("الملف الفردي سيُرفع داخل المجلد باسمه. أما ZIP فسيُفك داخل مجلد فرعي باسمه مع الحفاظ على ترتيب ملفاته.", 12, 0xff91aab5, false));
+
+        new AlertDialog.Builder(this)
+            .setTitle("إعداد عملية الرفع")
+            .setView(form)
+            .setNegativeButton("إلغاء", null)
+            .setPositiveButton("اختيار الملفات", (dialog, which) -> {
+                String rawFolder = folderInput.getText().toString().trim();
+                String safeFolder = safePath(rawFolder);
+                if (safeFolder.isEmpty() || !safeFolder.equals(rawFolder)) {
+                    toast("اكتب مسار مجلد صالحاً مثل uploads/my-files، دون .. أو .git.");
+                    return;
+                }
+                pendingDestinationFolder = safeFolder;
+                uploadViaPullRequest = safeMode.isChecked();
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                startActivityForResult(intent, PICK_FILES);
+            })
+            .show();
     }
 
+    @Override protected void onActivityResult(int req,int result,Intent data) {
+        super.onActivityResult(req,result,data);
+        if(req!=PICK_FILES || result!=RESULT_OK || data==null) return;
+
+        ArrayList<Uri> uris = new ArrayList<>();
+        if(data.getClipData()!=null) {
+            for(int i=0;i<data.getClipData().getItemCount();i++)
+                uris.add(data.getClipData().getItemAt(i).getUri());
+        } else if(data.getData()!=null) {
+            uris.add(data.getData());
+        }
+        if(uris.isEmpty()) return;
+
+        int permissionFlags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        for(Uri uri:uris) {
+            try {
+                if((data.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)!=0)
+                    getContentResolver().takePersistableUriPermission(uri, permissionFlags);
+            } catch(Exception ignored) {
+                // Each selected source is copied to app-private storage at the start of staging.
+            }
+        }
+        beginUpload(uris, selectedRepo, pendingDestinationFolder, uploadViaPullRequest);
+    }
+
+    private android.content.SharedPreferences uploadPreferences() {
+        return getSharedPreferences(UPLOAD_PREFS, MODE_PRIVATE);
+    }
+
+    private JSONObject readPendingUpload() {
+        try {
+            String raw = uploadPreferences().getString(UPLOAD_KEY, "");
+            return raw.isEmpty() ? null : new JSONObject(raw);
+        } catch(Exception e) {
+            return null;
+        }
+    }
+
+    private void savePendingUpload(JSONObject state) throws Exception {
+        if(!uploadPreferences().edit().putString(UPLOAD_KEY, state.toString()).commit())
+            throw new IOException("تعذر حفظ نقطة استكمال الرفع على الهاتف.");
+        handler.post(this::updatePendingUploadButtons);
+    }
+
+    private void updatePendingUploadButtons() {
+        if(resumeUploadButton==null || discardUploadButton==null) return;
+        JSONObject state = readPendingUpload();
+        boolean pending = state != null;
+        resumeUploadButton.setVisibility(pending ? View.VISIBLE : View.GONE);
+        discardUploadButton.setVisibility(pending ? View.VISIBLE : View.GONE);
+        if(pending) {
+            JSONObject done = state.optJSONObject("uploaded_blobs");
+            resumeUploadButton.setText("استكمال الرفع المعلق (" + (done==null?0:done.length()) +
+                " ملفاً مكتملاً) — " + state.optString("folder","uploads"));
+        }
+    }
+
+    private File uploadQueueRoot() throws IOException {
+        File root = new File(getFilesDir(), "rafiki_upload_queue");
+        if(!root.exists() && !root.mkdirs()) throw new IOException("تعذر إنشاء مساحة حفظ الرفع على الهاتف.");
+        return root;
+    }
+
+    private File uploadSessionDirectory(JSONObject state) throws IOException {
+        String id = state.optString("session_id", "");
+        if(id.isEmpty() || id.contains("/") || id.contains(".."))
+            throw new IOException("معرّف جلسة الرفع غير صالح.");
+        File dir = new File(uploadQueueRoot(), id);
+        if(!dir.exists() && !dir.mkdirs()) throw new IOException("تعذر إنشاء مجلد عملية الرفع.");
+        return dir;
+    }
+
+    private void beginUpload(ArrayList<Uri> uris, String destinationRepo, String folder, boolean review) {
+        if(readPendingUpload()!=null) {
+            toast("توجد عملية رفع معلقة؛ استكملها أو ألغها أولاً.");
+            return;
+        }
+        try {
+            String sessionId = new java.text.SimpleDateFormat("yyyyMMddHHmmss", Locale.US).format(new Date()) +
+                "-" + UUID.randomUUID().toString().substring(0,8);
+            JSONObject state = new JSONObject();
+            state.put("session_id",sessionId);
+            state.put("repo",destinationRepo);
+            state.put("folder",folder);
+            state.put("review",review);
+            state.put("phase","staging");
+            state.put("sources",new JSONArray());
+            state.put("uploaded_blobs",new JSONObject());
+            state.put("created_at",System.currentTimeMillis());
+            for(int i=0;i<uris.size();i++) {
+                JSONObject source = new JSONObject();
+                source.put("uri",uris.get(i).toString());
+                source.put("name",displayName(uris.get(i)));
+                source.put("local_name","source_"+i+".bin");
+                source.put("staged",false);
+                state.getJSONArray("sources").put(source);
+            }
+            savePendingUpload(state);
+            launchPendingUpload(state);
+        } catch(Exception e) {
+            say("تعذر بدء عملية الرفع: " + e.getMessage());
+        }
+    }
+
+    private void resumePendingUpload() {
+        JSONObject state = readPendingUpload();
+        if(state==null) {
+            toast("لا توجد عملية رفع معلقة.");
+            updatePendingUploadButtons();
+            return;
+        }
+        if(token.isEmpty()) {
+            say("سجّل الدخول إلى GitHub أولاً ثم استكمل الرفع.");
+            return;
+        }
+        launchPendingUpload(state);
+    }
+
+    private void launchPendingUpload(JSONObject state) {
+        if(token.isEmpty()) { say("الاتصال بحساب GitHub مطلوب لاستكمال الرفع."); return; }
+        if(!uploadRunning.compareAndSet(false,true)) {
+            say("هناك عملية رفع تعمل حالياً.");
+            return;
+        }
+        say("جارٍ استكمال تجهيز الملفات والتحقق من نقطة التوقف…");
+        new Thread(() -> {
+            try {
+                uploadUris(null, state.getString("repo"), state.optBoolean("review",true), state.getString("folder"), state);
+            } catch(Exception e) {
+                try { savePendingUpload(state); } catch(Exception ignored) {}
+                String detail = e.getMessage()==null ? "سبب غير معروف" : e.getMessage();
+                handler.post(() -> {
+                    updatePendingUploadButtons();
+                    say("توقف الرفع مع الاحتفاظ بالتقدم والملفات المؤقتة. السبب: " + detail +
+                        "\nاضغط «استكمال الرفع المعلق» بعد عودة الإنترنت أو تجديد الاتصال.");
+                });
+            } finally {
+                uploadRunning.set(false);
+            }
+        }).start();
+    }
+
+    private void confirmDiscardPendingUpload() {
+        JSONObject state = readPendingUpload();
+        if(state==null) { updatePendingUploadButtons(); return; }
+        new AlertDialog.Builder(this)
+            .setTitle("إلغاء عملية الرفع؟")
+            .setMessage("سيحذف التطبيق الملفات المؤقتة ونقاط التقدم المحلية. الفروع والملفات التي سبق رفعها إلى GitHub لن تُحذف تلقائياً.")
+            .setPositiveButton("إلغاء العملية",(d,w)->discardPendingUpload())
+            .setNegativeButton("الاحتفاظ بها",null)
+            .show();
+    }
+
+    private void discardPendingUpload() {
+        JSONObject state = readPendingUpload();
+        if(state!=null) {
+            releaseSourcePermissions(state);
+            try { deleteRecursively(uploadSessionDirectory(state)); } catch(Exception ignored) {}
+        }
+        uploadPreferences().edit().remove(UPLOAD_KEY).commit();
+        updatePendingUploadButtons();
+        say("تم حذف نقطة الاستكمال والملفات المؤقتة. أي فرع سبق رفعه إلى GitHub بقي كما هو.");
+    }
+
+    private void releaseSourcePermissions(JSONObject state) {
+        JSONArray sources = state.optJSONArray("sources");
+        if(sources==null) return;
+        for(int i=0;i<sources.length();i++) {
+            JSONObject item = sources.optJSONObject(i);
+            if(item==null) continue;
+            try {
+                getContentResolver().releasePersistableUriPermission(
+                    Uri.parse(item.optString("uri")), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch(Exception ignored) {}
+        }
+    }
+
+    private void deleteRecursively(File file) {
+        if(file==null || !file.exists()) return;
+        if(file.isDirectory()) {
+            File[] children=file.listFiles();
+            if(children!=null) for(File child:children) deleteRecursively(child);
+        }
+        file.delete();
+    }
+
+    private void completePendingUpload(JSONObject state, String message, String url) {
+        releaseSourcePermissions(state);
+        try { deleteRecursively(uploadSessionDirectory(state)); } catch(Exception ignored) {}
+        uploadPreferences().edit().remove(UPLOAD_KEY).commit();
+        handler.post(() -> {
+            updatePendingUploadButtons();
+            say(message + (url==null || url.isEmpty() ? "" : "\n"+url));
+            if(url!=null && !url.isEmpty()) {
+                new AlertDialog.Builder(this)
+                    .setTitle("اكتمل رفع الملفات")
+                    .setMessage(message + "\n\n" + url)
+                    .setPositiveButton("فتح في GitHub",(d,w)->openUrl(url))
+                    .setNegativeButton("إغلاق",null)
+                    .show();
+            }
+        });
+    }
+
+    private void stagePendingSources(JSONObject state) throws Exception {
+        JSONArray sources = state.getJSONArray("sources");
+        File sessionDir = uploadSessionDirectory(state);
+        long total = 0;
+        for(int i=0;i<sources.length();i++) {
+            JSONObject source = sources.getJSONObject(i);
+            String localName = source.getString("local_name");
+            File destination = new File(sessionDir,localName);
+            if(source.optBoolean("staged",false) && destination.exists()) {
+                total += destination.length();
+                continue;
+            }
+
+            Uri uri = Uri.parse(source.getString("uri"));
+            File temporary = new File(sessionDir,localName+".part");
+            try(InputStream in=getContentResolver().openInputStream(uri);
+                FileOutputStream out=new FileOutputStream(temporary)) {
+                if(in==null) throw new IOException("تعذر قراءة الملف "+source.optString("name"));
+                byte[] buffer=new byte[8192];
+                int n;
+                long fileSize=0;
+                while((n=in.read(buffer))>0) {
+                    fileSize += n;
+                    total += n;
+                    if(fileSize>25L*1024*1024 || total>70L*1024*1024)
+                        throw new IOException("حد الرفع: 25 MB لكل ملف و70 MB إجمالاً. قسّم الملفات إلى دفعات أصغر.");
+                    out.write(buffer,0,n);
+                }
+                out.flush();
+                if(!temporary.renameTo(destination))
+                    throw new IOException("تعذر حفظ الملف مؤقتاً على الهاتف.");
+                source.put("staged",true);
+                source.put("size",fileSize);
+                savePendingUpload(state);
+            } catch(Exception e) {
+                temporary.delete();
+                throw new IOException("تعذر حفظ الملف المصدر "+source.optString("name")+" للاستكمال: "+e.getMessage());
+            }
+        }
+        state.put("phase","staged");
+        savePendingUpload(state);
+    }
     private static class UploadFile { String path; byte[] bytes; UploadFile(String p,byte[] b){path=p;bytes=b;} }
     private void uploadUris(ArrayList<Uri> uris,String destinationRepo,boolean createReviewRequest) {
         try {
