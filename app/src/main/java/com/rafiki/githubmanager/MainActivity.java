@@ -27,8 +27,12 @@ public class MainActivity extends Activity {
     private volatile String token = "", selectedRepo = "";
     private TextView status, repoLabel, loginLabel;
     private EditText clientIdInput, clientSecretInput, patInput;
-    private Button uploadButton;
+    private Button uploadButton, resumeUploadButton, discardUploadButton;
     private boolean uploadViaPullRequest = true;
+    private String pendingDestinationFolder = "";
+    private final java.util.concurrent.atomic.AtomicBoolean uploadRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final String UPLOAD_PREFS = "rafiki_upload_checkpoint";
+    private static final String UPLOAD_KEY = "pending_upload";
     private JSONArray repos = new JSONArray();
     private LinearLayout repoList;
     private static final String REDIRECT_URI = "rafikigithub://oauth";
@@ -39,6 +43,7 @@ public class MainActivity extends Activity {
         token = vault.read();
         selectedRepo = vault.readSelectedRepo();
         buildUi();
+        updatePendingUploadButtons();
         clientIdInput.setText(vault.readClientId());
         clientSecretInput.setText(vault.readClientSecret());
         if (!selectedRepo.isEmpty()) repoLabel.setText("المستودع المحفوظ: " + selectedRepo);
@@ -130,30 +135,21 @@ public class MainActivity extends Activity {
         openRepo.setOnClickListener(v -> openSelectedRepo());
         Button copyRepo = button("نسخ رابط المستودع المحدد", false); root.addView(copyRepo);
         copyRepo.setOnClickListener(v -> copySelectedRepo());
-        uploadButton = button("اختيار ZIP أو ملفات متعددة", true); root.addView(uploadButton);
-        uploadButton.setOnClickListener(v -> {
-            if (token.isEmpty()) { say("سجل الدخول أولاً."); return; }
-            if (selectedRepo.isEmpty()) { say("اختر المستودع الهدف أولاً."); return; }
-            final int[] selectedMode = {0};
-            String[] modes = {
-                "الطريقة الآمنة: فرع جديد + طلب مراجعة (موصى بها)",
-                "رفع مباشر إلى فرع العمل الحالي"
-            };
-            new AlertDialog.Builder(this)
-                .setTitle("كيف تريد رفع الملفات؟")
-                .setSingleChoiceItems(modes, 0, (dialog, which) -> selectedMode[0] = which)
-                .setMessage("الطريقة الآمنة ترفع التعديلات إلى فرع منفصل وتفتح Pull Request لمراجعتها قبل دمجها.")
-                .setPositiveButton("متابعة اختيار الملفات", (dialog, which) -> {
-                    uploadViaPullRequest = selectedMode[0] == 0;
-                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    i.setType("*/*");
-                    i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                    i.addCategory(Intent.CATEGORY_OPENABLE);
-                    startActivityForResult(i, PICK_FILES);
-                })
-                .setNegativeButton("إلغاء", null)
-                .show();
-        });
+        uploadButton = button("اختيار ملف أو ZIP لرفعه داخل مجلد مستقل", true);
+        root.addView(uploadButton);
+        uploadButton.setOnClickListener(v -> showUploadSetupDialog());
+
+        resumeUploadButton = button("استكمال الرفع المعلق", false);
+        root.addView(resumeUploadButton);
+        resumeUploadButton.setOnClickListener(v -> resumePendingUpload());
+
+        discardUploadButton = button("إلغاء الرفع المعلق وحذف ملفاته المؤقتة", false);
+        root.addView(discardUploadButton);
+        discardUploadButton.setOnClickListener(v -> confirmDiscardPendingUpload());
+
+        TextView uploadHelp = text("كل عملية رفع توضع داخل مجلد مستقل مثل uploads/اسم-الدفعة، فلا تختلط ملفاتك بملفات الكود الموجودة. يحتفظ التطبيق بالملفات ونقاط التقدم محلياً لاستكمال الرفع عند انقطاع الإنترنت.", 12, 0xff91aab5, false);
+        uploadHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
+        root.addView(uploadHelp);
 
         addSection(root, "الحالة");
         status = text("جاهز. سجّل الدخول للبدء.", 14, 0xffa9bdc8, false);
