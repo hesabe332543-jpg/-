@@ -40,7 +40,7 @@ public class MainActivity extends Activity {
     private static final String UPLOAD_KEY = "pending_upload";
     private JSONArray repos = new JSONArray();
     private LinearLayout repoList;
-    private static final String REDIRECT_URI = "rafikigithub://oauth";
+    private static final String REDIRECT_URI = "rafikigithubbeta://oauth";
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
