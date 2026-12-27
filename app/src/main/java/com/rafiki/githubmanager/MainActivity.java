@@ -264,7 +264,8 @@ public class MainActivity extends Activity {
 
     private void showCreateRepoDialog() {
         if (token.isEmpty()) {
-            say("اتصل بحساب GitHub أولاً قبل إنشاء مستودع.");
+            say("افتح الإعدادات واتصل بحساب GitHub أولاً.");
+            openSettings();
             return;
         }
 
@@ -510,7 +511,7 @@ public class MainActivity extends Activity {
         }, "تعذر إنشاء المستودع");
     }
     private void loadRepos() {
-        if(token.isEmpty()){say("سجل الدخول أولاً.");return;}
+        if(token.isEmpty()){say("افتح الإعدادات واتصل بحساب GitHub أولاً.");openSettings();return;}
         say("جارٍ تحميل المستودعات...");
         runTask(() -> {
             JSONArray arr=new JSONArray();
@@ -566,6 +567,7 @@ public class MainActivity extends Activity {
         }
     }
     private void chooseRepo() {
+        if(token.isEmpty()){openSettings();return;}
         if(repos.length()==0){loadRepos();say("لا توجد قائمة بعد؛ حدّث المستودعات ثم اختر.");return;}
         String[] labels=new String[repos.length()];
         for(int i=0;i<repos.length();i++){JSONObject r=repos.optJSONObject(i);labels[i]=r.optString("full_name")+(r.optBoolean("private")?" (خاص)":"");}
@@ -604,7 +606,7 @@ public class MainActivity extends Activity {
     }
 
     private void showUploadSetupDialog() {
-        if (token.isEmpty()) { say("سجّل الدخول أولاً."); return; }
+        if (token.isEmpty()) { say("افتح الإعدادات واتصل بحساب GitHub أولاً."); openSettings(); return; }
         if (selectedRepo.isEmpty()) { say("اختر المستودع الهدف أولاً."); return; }
         if (readPendingUpload() != null) {
             toast("توجد عملية رفع معلقة. استكملها أو ألغها قبل بدء رفع جديد.");
