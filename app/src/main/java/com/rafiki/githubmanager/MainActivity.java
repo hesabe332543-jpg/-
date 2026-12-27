@@ -135,7 +135,7 @@ public class MainActivity extends Activity {
         openRepo.setOnClickListener(v -> openSelectedRepo());
         Button copyRepo = button("نسخ رابط المستودع المحدد", false); root.addView(copyRepo);
         copyRepo.setOnClickListener(v -> copySelectedRepo());
-        uploadButton = button("اختيار ملف أو ZIP لرفعه داخل مجلد مستقل", true);
+        uploadButton = button("اختيار عدة ملفات أو ZIP للرفع دفعة واحدة", true);
         root.addView(uploadButton);
         uploadButton.setOnClickListener(v -> showUploadSetupDialog());
 
@@ -147,7 +147,7 @@ public class MainActivity extends Activity {
         root.addView(discardUploadButton);
         discardUploadButton.setOnClickListener(v -> confirmDiscardPendingUpload());
 
-        TextView uploadHelp = text("كل عملية رفع توضع داخل مجلد مستقل مثل uploads/اسم-الدفعة، فلا تختلط ملفاتك بملفات الكود الموجودة. يحتفظ التطبيق بالملفات ونقاط التقدم محلياً لاستكمال الرفع عند انقطاع الإنترنت.", 12, 0xff91aab5, false);
+        TextView uploadHelp = text("يمكنك تحديد 4 ملفات أو أكثر من شاشة ملفات الهاتف في عملية اختيار واحدة: اضغط مطولاً على أول ملف ثم حدّد بقية الملفات واضغط فتح. تُرفع كلها كدفعة واحدة داخل مجلد مستقل وبالتزامن مع حفظ تقدم كل ملف للاستكمال بعد انقطاع الإنترنت.", 12, 0xff91aab5, false);
         uploadHelp.setPadding(dp(2), dp(2), dp(2), dp(8));
         root.addView(uploadHelp);
 
@@ -447,8 +447,7 @@ public class MainActivity extends Activity {
             dialog.dismiss();
             createRepo(repoName, repoDescription, repoHomepage, defaultBranch,
                 privateRepo.isChecked(), initialize.isChecked(),
-                issues.isChecked(), projects.isChecked(), wiki.isChecked(),
-                gitignoreTemplate, licenseTemplate);
+                issues.isChecked(), projects.isChecked(), wiki.isChecked(),                gitignoreTemplate, licenseTemplate);
         }));
         dialog.show();
     }
@@ -697,13 +696,13 @@ public class MainActivity extends Activity {
         modes.addView(directMode);
         form.addView(modes);
 
-        form.addView(text("الملف الفردي سيُرفع داخل المجلد باسمه. أما ZIP فسيُفك داخل مجلد فرعي باسمه مع الحفاظ على ترتيب ملفاته.", 12, 0xff91aab5, false));
+        form.addView(text("يمكن اختيار عدة ملفات معاً: اضغط مطولاً على أول ملف في شاشة الهاتف ثم علّم بقية الملفات (4 أو أكثر) واضغط فتح. سترفع الملفات كلها في عملية واحدة داخل هذا المجلد. الملف الفردي يبقى باسمه، وملفات ZIP تُفك داخل مجلدات فرعية بأسمائها.", 12, 0xff91aab5, false));
 
         new AlertDialog.Builder(this)
             .setTitle("إعداد عملية الرفع")
             .setView(form)
             .setNegativeButton("إلغاء", null)
-            .setPositiveButton("اختيار الملفات", (dialog, which) -> {
+            .setPositiveButton("اختيار عدة ملفات", (dialog, which) -> {
                 String rawFolder = folderInput.getText().toString().trim();
                 String safeFolder = safePath(rawFolder);
                 if (safeFolder.isEmpty() || !safeFolder.equals(rawFolder)) {
@@ -726,25 +725,58 @@ public class MainActivity extends Activity {
         super.onActivityResult(req,result,data);
         if(req!=PICK_FILES || result!=RESULT_OK || data==null) return;
 
+        // Some Android document providers return the selection in ClipData,
+        // while others also populate data.getData(). Keep each URI only once.
         ArrayList<Uri> uris = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
         if(data.getClipData()!=null) {
             for(int i=0;i<data.getClipData().getItemCount();i++)
-                uris.add(data.getClipData().getItemAt(i).getUri());
-        } else if(data.getData()!=null) {
-            uris.add(data.getData());
+                addSelectedUri(uris,seen,data.getClipData().getItemAt(i).getUri());
         }
+        if(data.getData()!=null) addSelectedUri(uris,seen,data.getData());
         if(uris.isEmpty()) return;
-
-        int permissionFlags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
-        for(Uri uri:uris) {
-            try {
-                if((data.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)!=0)
-                    getContentResolver().takePersistableUriPermission(uri, permissionFlags);
-            } catch(Exception ignored) {
-                // Each selected source is copied to app-private storage at the start of staging.
-            }
+        if(uris.size()>300) {
+            toast("يمكنك تحديد 300 ملف كحد أقصى في الدفعة الواحدة.");
+            return;
         }
-        beginUpload(uris, selectedRepo, pendingDestinationFolder, uploadViaPullRequest);
+        showSelectedFilesConfirmation(uris,data.getFlags());
+    }
+
+    private void addSelectedUri(ArrayList<Uri> uris, HashSet<String> seen, Uri uri) {
+        if(uri==null) return;
+        String key=uri.toString();
+        if(seen.add(key)) uris.add(uri);
+    }
+
+    private void showSelectedFilesConfirmation(ArrayList<Uri> uris, int resultFlags) {
+        StringBuilder names = new StringBuilder();
+        int previewLimit = Math.min(uris.size(),12);
+        for(int i=0;i<previewLimit;i++) {
+            names.append("• ").append(displayName(uris.get(i))).append("\\n");
+        }
+        if(uris.size()>previewLimit)
+            names.append("… و").append(uris.size()-previewLimit).append(" ملفات أخرى");
+        String message = "تم تحديد "+uris.size()+" ملفاً. ستُرفع كلها في دفعة واحدة داخل مجلد "+pendingDestinationFolder+
+            ". الملفات المضغوطة ZIP ستُفك داخل مجلدات فرعية.\\n\\n"+names+
+            "\\nهل تريد بدء الرفع؟";
+        new AlertDialog.Builder(this)
+            .setTitle("تأكيد الملفات المحددة")
+            .setMessage(message)
+            .setNegativeButton("رجوع", (dialog,which) -> say("لم يبدأ الرفع. يمكنك إعادة اختيار الملفات."))
+            .setPositiveButton("رفع "+uris.size()+" ملف", (dialog,which) -> {
+                int permissionFlags = resultFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                for(Uri uri:uris) {
+                    try {
+                        if((resultFlags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)!=0 &&
+                           permissionFlags!=0)
+                            getContentResolver().takePersistableUriPermission(uri,permissionFlags);
+                    } catch(Exception ignored) {
+                        // The selected files are copied into app-private storage before network upload.
+                    }
+                }
+                beginUpload(uris, selectedRepo, pendingDestinationFolder, uploadViaPullRequest);
+            })
+            .show();
     }
 
     private android.content.SharedPreferences uploadPreferences() {
@@ -897,8 +929,7 @@ public class MainActivity extends Activity {
             try { deleteRecursively(uploadSessionDirectory(state)); } catch(Exception ignored) {}
         }
         uploadPreferences().edit().remove(UPLOAD_KEY).commit();
-        updatePendingUploadButtons();
-        say("تم حذف نقطة الاستكمال والملفات المؤقتة. أي فرع سبق رفعه إلى GitHub بقي كما هو.");
+        updatePendingUploadButtons();        say("تم حذف نقطة الاستكمال والملفات المؤقتة. أي فرع سبق رفعه إلى GitHub بقي كما هو.");
     }
 
     private void releaseSourcePermissions(JSONObject state) {
