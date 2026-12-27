@@ -447,8 +447,7 @@ public class MainActivity extends Activity {
             dialog.dismiss();
             createRepo(repoName, repoDescription, repoHomepage, defaultBranch,
                 privateRepo.isChecked(), initialize.isChecked(),
-                issues.isChecked(), projects.isChecked(), wiki.isChecked(),                gitignoreTemplate, licenseTemplate);
-        }));
+                issues.isChecked(), projects.isChecked(), wiki.isChecked(),                gitignoreTemplate, licenseTemplate);        }));
         dialog.show();
     }
 
@@ -752,13 +751,13 @@ public class MainActivity extends Activity {
         StringBuilder names = new StringBuilder();
         int previewLimit = Math.min(uris.size(),12);
         for(int i=0;i<previewLimit;i++) {
-            names.append("• ").append(displayName(uris.get(i))).append("\\n");
+            names.append("• ").append(displayName(uris.get(i))).append("\n");
         }
         if(uris.size()>previewLimit)
             names.append("… و").append(uris.size()-previewLimit).append(" ملفات أخرى");
         String message = "تم تحديد "+uris.size()+" ملفاً. ستُرفع كلها في دفعة واحدة داخل مجلد "+pendingDestinationFolder+
-            ". الملفات المضغوطة ZIP ستُفك داخل مجلدات فرعية.\\n\\n"+names+
-            "\\nهل تريد بدء الرفع؟";
+            ". الملفات المضغوطة ZIP ستُفك داخل مجلدات فرعية.\n\n"+names+
+            "\nهل تريد بدء الرفع؟";
         new AlertDialog.Builder(this)
             .setTitle("تأكيد الملفات المحددة")
             .setMessage(message)
@@ -897,8 +896,7 @@ public class MainActivity extends Activity {
                         "\nاضغط «استكمال الرفع المعلق» بعد عودة الإنترنت أو تجديد الاتصال.");
                 });
             } finally {
-                uploadRunning.set(false);
-                handler.post(this::updatePendingUploadButtons);
+                uploadRunning.set(false);                handler.post(this::updatePendingUploadButtons);
             }
         }).start();
     }
