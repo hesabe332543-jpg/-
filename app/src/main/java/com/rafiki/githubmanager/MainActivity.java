@@ -175,6 +175,9 @@ public class MainActivity extends Activity {
     }
     private int dp(int n) { return (int)(n*getResources().getDisplayMetrics().density+0.5f); }
     private void say(String s) { status.setText(s); }
+    private void toast(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    }
     private interface BackgroundTask { void run() throws Exception; }
     private void runTask(BackgroundTask work, String prefix) {
         new Thread(() -> {
