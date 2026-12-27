@@ -41,7 +41,7 @@ import android.util.Base64;
 
 public class SettingsActivity extends Activity {
     private static final String API = "https://api.github.com";
-    private static final String REDIRECT_URI = "rafikigithub://oauth";
+    private static final String REDIRECT_URI = "rafikigithubbeta://oauth";
     private static final String OAUTH_PREFS = "oauth_pending";
     private static final int BG = Color.rgb(10, 17, 25);
     private static final int PANEL = Color.rgb(19, 31, 43);
@@ -343,7 +343,7 @@ public class SettingsActivity extends Activity {
 
     private void handleOAuthCallback(Intent intent) {
         Uri uri = intent == null ? null : intent.getData();
-        if (uri == null || !"rafikigithub".equals(uri.getScheme()) || !"oauth".equals(uri.getHost())) return;
+        if (uri == null || !"rafikigithubbeta".equals(uri.getScheme()) || !"oauth".equals(uri.getHost())) return;
 
         String error = uri.getQueryParameter("error");
         if (error != null) {
