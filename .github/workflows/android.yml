@@ -8,10 +8,18 @@ on:
       - "*.gradle"
       - "gradle.properties"
       - ".github/workflows/android.yml"
+  pull_request:
+    types: [ready_for_review]
+    branches: ["main"]
+    paths:
+      - "app/**"
+      - "*.gradle"
+      - "gradle.properties"
+      - ".github/workflows/android.yml"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -50,3 +58,16 @@ jobs:
           name: rafiki-github-manager-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish public preview release
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.7.0-beta.2 app/build/outputs/apk/debug/app-debug.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "رفيقي التجريبي 1.7.0-beta.2" \
+            --notes "نسخة تجريبية منفصلة تثبت بجانب رفيقي 1.6 ولا تستبدله. تتضمن شريط تقدم الرفع وخيار رفع ZIP كما هو وتحسين الواجهة. ستحتاج إلى إدخال مفتاح GitHub مرة واحدة داخل هذه النسخة. لم تختبر بعد على جميع أجهزة Android." \
+            --prerelease \
+            --target "$GITHUB_HEAD_REF"
