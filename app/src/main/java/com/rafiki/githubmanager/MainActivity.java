@@ -779,8 +779,9 @@ public class MainActivity extends Activity {
                     pull.put("body","تم رفع "+files.size()+" ملفاً (بعد فك الضغط إن وُجد) إلى فرع منفصل بواسطة تطبيق رفيقي. راجع التغييرات قبل الدمج.");
                     JSONObject prResult=request("POST","/repos/"+owner+"/"+repo+"/pulls",pull,token);
                     String prUrl=prResult.optString("html_url",compareUrl);
+                    final String completedBranch=targetBranch;
                     handler.post(()->{
-                        say("اكتمل الرفع بأمان: "+files.size()+" ملفاً إلى الفرع "+targetBranch+
+                        say("اكتمل الرفع بأمان: "+files.size()+" ملفاً إلى الفرع "+completedBranch+
                             "\nتم إنشاء طلب مراجعة قبل دمج التغييرات:\n"+prUrl);
                         new AlertDialog.Builder(this)
                             .setTitle("تم الرفع وإنشاء طلب مراجعة")
@@ -790,8 +791,9 @@ public class MainActivity extends Activity {
                             .show();
                     });
                 } catch(Exception prError) {
+                    final String uploadedBranch=targetBranch;
                     handler.post(()->{
-                        say("تم رفع الملفات إلى الفرع "+targetBranch+
+                        say("تم رفع الملفات إلى الفرع "+uploadedBranch+
                             "، لكن تعذر إنشاء Pull Request تلقائياً. افتح الرابط للمقارنة:\n"+compareUrl+
                             "\nالسبب: "+prError.getMessage());
                         new AlertDialog.Builder(this)
@@ -806,7 +808,8 @@ public class MainActivity extends Activity {
                 final String completionMessage=emptyRepository
                     ? "المستودع كان فارغاً؛ أنشأنا أول commit والفرع "+branch+" ورفعنا "+files.size()+" ملفاً."
                     : "اكتمل الرفع المباشر إلى الفرع "+branch+" بعدد "+files.size()+" ملفاً.";
-                handler.post(()->say(completionMessage+"\nhttps://github.com/"+targetRepo+"/tree/"+targetBranch));
+                final String completedBranch=targetBranch;
+                handler.post(()->say(completionMessage+"\nhttps://github.com/"+targetRepo+"/tree/"+completedBranch));
             }
         } catch(Exception e) { handler.post(()->say("فشل الرفع: "+e.getMessage())); }
     }
